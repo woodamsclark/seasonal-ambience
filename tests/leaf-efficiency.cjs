@@ -20,7 +20,7 @@ update(1,30);
 for(let i=0;i<600;i++)w.leaves.step(1/32,{bodies:24});assert.equal(w.leaves.active.size,0);
 const rest=p.x;
 update(2,30);assert.equal(w.leaves.active.size,0);
-update(3,33);assert.equal(p.x,rest+3);assert.equal(w.leaves.active.size,0);
+update(3,33);assert.equal(p.x,rest);assert.equal(w.leaves.active.size,0);
 console.log(JSON.stringify({scenario:'48 free-falling leaves, 12 versus 48 bodies per frame',fullDisplacement:+mean(full).toFixed(1),budgetedDisplacement:+mean(limited).toFixed(1)}));
 // Real airborne leaves retain their duration, flutter phase and tumbling when
 // handed to the contact solver and subsequently falling without support.
@@ -61,8 +61,9 @@ for(const mode of ['rain','leaves','snow'])for(const hz of [60,120])for(const ra
  const frames=[];weather.render=seconds=>frames.push(seconds);
  for(let i=0;i<hz;i++)weather.tick(Math.round(i*10000/hz)/10);
  assert.equal(frames.length,rate,`${effects[mode].label} targets ${rate} fps on a ${hz} Hz display`);
- assert(frames.slice(1).every(seconds=>Math.abs(seconds-1/rate)<.001),'regular frames preserve elapsed time');
+ const maxStep=mode==='rain'?Math.max(.07,1/rate+.001):8/60;
+ assert(frames.slice(1).every(seconds=>Math.abs(seconds-Math.min(maxStep,1/rate))<.001),'regular frames preserve elapsed time up to the catch-up limit');
  weather.tick(2000);
- assert(frames.at(-1)<=Math.max(.07,1/rate+.001),'a long pause does not produce a huge simulation step');
+ assert(frames.at(-1)<=maxStep,'a long pause does not produce a huge simulation step');
 }
 console.log('All selectable rain, leaves, and snow frame rates, elapsed time, and pause handling passed');

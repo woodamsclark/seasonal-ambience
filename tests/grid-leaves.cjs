@@ -54,9 +54,12 @@ assert(Math.abs(worldMass(floating)-p.mass)<1e-8);
 floating.wipe(60,60-floating.height,20);assert.equal(worldMass(floating),0,'wiping removes material in its actual location');
 // A changed supporting cell wakes nearby cached leaves.
 const supported=new MaterialWorld('leaves');supported.resize(90,90);supported.setGravity({x:0,y:1});
+supported.decay=()=>{};
 ledge(supported,25,40,78);
 for(let x=10;x<20;x++)supported.grid.add(x*3+1.5,70.5,{mass:0.2});
+step(supported,30);
 const q=make();supported.leaves.add(q,45,55);step(supported,200);const oldY=q.y;supported.leaves.sleep(q);
+assert(q.support?.particle,'fixture rests on settled mulch before the wipe');
 supported.grid.wipe(45,75,20);supported.step(1/60,{remaining:1600,bodies:48});step(supported,150);assert(q.y>oldY+1,'leaf follows removed grid support');
 console.log('Leaf identity, sleeping cache, load compression, 2D mulch conversion, conserved mass, inverted gravity, local wiping, and support waking passed');
 // Crumbling and cached drawing retain the original red/gold/orange colors.

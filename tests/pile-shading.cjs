@@ -20,3 +20,92 @@ for(const color of ['#b7462d','#d4a13b','#ce702e']){
  const original=rgb(color),result=rgb(shaded);assert(Math.abs(original[0]/original[1]-result[0]/result[1])<.04,'mulch shading preserves the leaf hue');
 }
 console.log('Pile edge light, short crevice shadows, moving-caster invalidation across tile seams, stable moving grain variation, sleeping cache reuse and original mulch hues passed');
+
+// Repainting the world near a supported grain used to copy it into the
+// stationary bitmap. Moving the support could then leave that copy behind.
+const {MaterialWorld}=load();
+const depositWorld=new MaterialWorld('snow');
+depositWorld.resize(210,210);
+const divider={};
+const scrollDivider=(base,revision)=>depositWorld.updateSurfaces({
+ revision,records:new Map([[divider,[{left:0,base,width:90,height:1,ledgeOnly:true}]]])
+},null);
+scrollDivider(150,1);
+const group=depositWorld.platforms.groupFor(2);
+const supportGrain=depositWorld.grid.add(13.5,148.5);
+depositWorld.grid.unplace(supportGrain,true);
+group.addGrain(supportGrain);
+const neighbor=depositWorld.grid.add(40.5,151.5);
+depositWorld.draw(paint.ctx);
+const rootTile=depositWorld.grid.tiles.get(neighbor.tile);
+const rootGrains=[];
+rootTile.canvas.getContext("2d").arc=(...arc)=>rootGrains.push(arc);
+depositWorld.grid.dirty(supportGrain.x,supportGrain.y);
+depositWorld.draw(paint.ctx);
+assert.equal(rootGrains.length,0,'a dirty world tile does not copy a supported grain into its cache');
+scrollDivider(120,2);
+assert.equal(supportGrain.y,39,'the catch follows the scrolling divider');
+assert.equal(depositWorld.grid.localGrain(4,49),undefined,'the old world cell stays empty');
+depositWorld.draw(paint.ctx);
+assert(!rootGrains.some(([x,y])=>x===13.5&&y===52.5),'scrolling the divider leaves no grain at the old position');
+console.log('World tiles paint only their own grains as dividers scroll');
+
+const shapeChecks=[];
+grid.drawGrain({moveTo(){},arc:(...arc)=>shapeChecks.push(arc)},0,0,0,0,0);
+assert.deepEqual(shapeChecks,[[1.5,1.5,1,0,Math.PI*2]],'isolated snow grains are rounded');
+
+// Releasing a divider at fractional zoom should erase exact backing pixels.
+const zoomed = drawing();
+zoomed.ctx.setTransform(1.25,0,0,1.25,0,0);
+scrollDivider(120,3);
+depositWorld.draw(zoomed.ctx);
+const previousDeposit = supportGrain.deposit;
+depositWorld.updateSurfaces({revision:4,records:new Map()},null);
+assert(!supportGrain.deposit && !depositWorld.platforms.groups.has(previousDeposit));
+depositWorld.draw(zoomed.ctx);
+const releaseTile = depositWorld.grid.tiles.get(supportGrain.tile);
+assert.equal(releaseTile.canvas.width,128,'fractional zoom uses four backing pixels per grain cell');
+const releaseCtx = releaseTile.canvas.getContext("2d");
+let cleared = 0;
+releaseCtx.clearRect = (x,y,w,h) => {
+ const scale = releaseCtx.getTransform().a;
+ assert([x,y,w,h].every(value=>Math.abs(value*scale-Math.round(value*scale))<1e-8),
+  'each vacated cell clears whole backing pixels');
+ cleared++;
+};
+depositWorld.grid.unplace(supportGrain);
+depositWorld.grid.place(supportGrain,4,42,0);
+depositWorld.draw(zoomed.ctx);
+assert(cleared>0,'the release redraw cleared the old cells');
+
+const basalSnow=new MaterialWorld('snow');
+basalSnow.resize(180,210);
+const basalDivider={};
+basalSnow.updateSurfaces({revision:1,records:new Map([[basalDivider,[
+ {left:12,width:150,base:120,height:1,ledgeOnly:true}
+]]])},null);
+const basalGrain=basalSnow.grid.add(61.5,118.5);
+basalSnow.platforms.catchOnDivider(basalGrain,basalSnow.idFor(basalDivider,0));
+const base=basalGrain.deposit;
+assert.equal(base.materialMask(basalGrain.localX,basalGrain.localY),0,'the grain has no snow neighbors');
+let baseShape;
+basalSnow.grid.drawGrain=(ctx,x,y,left,top,mask)=>{baseShape=mask;};
+basalSnow.draw(paint.ctx);
+assert.equal(baseShape,2,'isolated divider-supported snow draws a flat bottom contact');
+
+const autumnWorld=new MaterialWorld('leaves');
+autumnWorld.resize(180,210);
+autumnWorld.updateSurfaces({revision:1,records:new Map([[basalDivider,[
+ {left:12,width:150,base:120,height:1,ledgeOnly:true}
+]]])},null);
+const banked=autumnWorld.grid.add(61.5,118.5,{color:'#ce702e'});
+autumnWorld.platforms.catchOnDivider(banked,autumnWorld.idFor(basalDivider,0));
+const mulchGroup=banked.deposit;
+autumnWorld.draw(paint.ctx);
+const released=autumnWorld.grid.add(61.5,115.5,{color:'#ce702e'});
+assert.equal(autumnWorld.grid.materialMask(released.x,released.y)&2,2,'loose mulch sees the adjacent bank');
+assert.equal(mulchGroup.materialMask(banked.localX,banked.localY)&1,1,'the bank sees the loose mulch');
+assert(banked.depositTile.dirty,'touching loose mulch makes the bank repaint the seam');
+autumnWorld.draw(paint.ctx);
+autumnWorld.grid.remove(released);
+assert(banked.depositTile.dirty,'the visible join clears when the loose mulch leaves');

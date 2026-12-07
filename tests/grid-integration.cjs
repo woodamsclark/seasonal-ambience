@@ -19,11 +19,16 @@ const face=(x,y)=>{const c=grid.coordinates(x,y);return weather.floor.platforms.
 assert(!face(121.5,61.5),'rounded empty corner remains free');
 assert(face(139.5,61.5),'the circle crown catches falling material');
 assert(!face(139.5,79.5),'the interior is not a second platform');
-assert(!face(50,92),'link letters are not a rectangular roof');assert(face(50,106),'link underline is the ledge');
-const p=grid.add(49.5,70.5,{mass:2});settle(grid);assert(p.anchor>0);const old={x:p.x,y:p.y},oldOwner=p.anchor;
+assert(!face(50,92),'link letters are not a rectangular roof');
+const underline=manager.records.get(link)[0];
+assert.equal(face(50,Math.ceil(underline.base/grid.cell)*grid.cell).base,underline.base,'the underline owns the support cell');
+assert(Math.abs(grid.contact(50,92,50,115).y-underline.base)<1e-8,'airborne contact meets the underline in CSS pixels');
+const p=grid.add(70.5,70.5,{mass:2});settle(grid);assert(p.anchor>0);const old={x:p.x,y:p.y},oldOwner=p.anchor;
 link.rects=[rect(48,102)];manager.invalidate();manager.refresh(area());weather.floor.updateSurfaces(manager,null,.2);
-assert.equal(p.x,old.x+6,'a deposit translates with its lateral support');
-assert.equal(p.y,old.y+4);assert.equal(p.anchor,oldOwner);assert.equal(mass(grid),2,'a slow shelf carries material without changing its mass');
+assert.equal(p.x,old.x,'a sliding support does not pull material sideways');
+assert.equal(p.y,old.y);assert.equal(p.anchor,0);assert.equal(mass(grid),2);
+settle(grid);
+assert.equal(p.y,old.y+4);assert.equal(p.anchor,oldOwner);
 const afterMove = {x:p.x,y:p.y};
 const circleRects = circle.getClientRects;
 let unrelatedReads = 0;
@@ -42,7 +47,7 @@ for(let i=0;i<30;i++)manager.refresh(area());
 assert.equal(unrelatedReads,idleReads,'sleeping supports perform no layout reads');
 assert.equal(manager.revision,idleRevision);
 circle.getClientRects = circleRects;
-assert.equal(p.x,afterMove.x-4,'subpixel motion accumulates in the group origin');
+assert.equal(p.x,afterMove.x,'scrolling across the gravity axis does not drag the grain');
 assert(p.y<afterMove.y);
 for(let i=29;i>=0;i--){
  link.rects=[rect(48-i*.4,102-i*.65)];
@@ -69,8 +74,8 @@ const beforeDrop=wrapped.y;
 link.rects=[rect(15,-20,65,18),rect(50,108,100,18)];
 events.get('scroll')();
 manager.refresh(area());weather.floor.updateSurfaces(manager,null);
-assert.equal(wrapped.y,beforeDrop+16,'a quickly descending shelf carries its existing deposit');
-assert.equal(wrapped.anchor,secondLine);
+assert.equal(wrapped.y,beforeDrop,'a quickly descending shelf leaves its deposit behind');
+assert.equal(wrapped.anchor,0);
 settle(grid);
 assert.equal(wrapped.anchor,secondLine);
 for(let x=60;x<=170;x+=10){
@@ -78,7 +83,8 @@ for(let x=60;x<=170;x+=10){
  events.get('scroll')();
  manager.refresh(area());weather.floor.updateSurfaces(manager,null);settle(grid);
 }
-assert.equal(wrapped.anchor,secondLine,'the deposit follows a sideways shelf');
+assert.equal(wrapped.anchor,0,'a sideways shelf loses its deposit when it slides out from underneath');
+assert.equal(wrapped.y,grid.rows-1);
 grid.remove(wrapped);
 link.rects=[rect(15,-20,65,18),rect(50,108,100,18)];
 manager.invalidate();manager.refresh(area());weather.floor.updateSurfaces(manager,null);
@@ -107,7 +113,7 @@ const motion={playState:"running",effect:{target:circle,getKeyframes:()=>[{trans
 circle.getAnimations=()=>[motion];
 events.get("transitionrun")({target:circle});
 for(let i=1;i<=30;i++){
- circle.rects=[rect(120+i*.35,60-i*.65,40,40)];
+ circle.rects=[rect(120,60-i*.65,40,40)];
  refreshAutumn();
  assert.equal(leaf.anchor,leafOwner,'an intact leaf re-seats on the same moving rounded control');
  assert(!bodies.active.has(leaf),'the leaf stays supported between frames');
@@ -129,9 +135,9 @@ const beforeLeafDrop=leaf.y;
 circle.rects=[rect(130.5,90,40,40)];
 notifyResize();
 refreshAutumn();
-assert(leaf.y>beforeLeafDrop+45,'an intact leaf follows a quickly descending control');
-assert.equal(leaf.anchor,leafOwner);
-assert(!bodies.active.has(leaf));
+assert.equal(leaf.y,beforeLeafDrop,'an intact leaf is released in place when its control descends');
+assert.equal(leaf.anchor,0);
+assert(bodies.active.has(leaf));
 elements=[];autumnSurfaces.discover=true;autumnSurfaces.invalidate();refreshAutumn();
 assert.equal(leaf.anchor,0);
 assert(bodies.active.has(leaf),'the leaf falls after its control disappears');

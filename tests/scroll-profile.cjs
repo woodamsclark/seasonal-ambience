@@ -91,18 +91,20 @@ function run(mode, moving) {
         for (const fn of pending) fn(now);
     }
     for (let i = 0; i < 180; i++) frame();
+    const groups=weather?.floor.platforms?.groups;
+    const attachedGrains=groups ? [...groups].reduce((count,group)=>count+group.grains.size,0) : undefined;
     const times = [];
     for (let i = 0; i < frames; i++) {
         const start = performance.now();
         if (moving) {
             scroll = 30 + 30 * Math.sin(i / 12);
-            for (const fn of listeners) fn();
+            for (const fn of listeners) fn({ target:scroller });
         }
         frame();
         times.push(performance.now() - start);
     }
     times.sort((a, b) => a - b);
-    return { mode, scenario:moving ? 'scroll' : 'still', median:+times[frames / 2].toFixed(3),
+    return { mode, scenario:moving ? 'scroll' : 'still', attachedGrains, median:+times[frames / 2].toFixed(3),
         p95:+times[Math.floor(frames * .95)].toFixed(3) };
 }
 for (const mode of ['rain', 'summer', 'leaves', 'snow']) {

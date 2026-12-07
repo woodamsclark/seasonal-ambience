@@ -41,6 +41,9 @@ function nextAnimationDeadline(time, deadline = time, interval) {
 
 const leafColors = ["#b7462d", "#d4a13b", "#ce702e"];
 const materialShadingOffsets = [[0,0],[-1,0],[1,0],[0,-1],[0,1],[1,1],[2,2],[3,3]];
+const solidTimeStep = 1 / 60;
+const solidCatchUpLimit = 8 * solidTimeStep;
+const uprightSnow = g => g.y > 0 && Math.abs(g.x) < .25;
 // A conservative shared workload ceiling: grains cost one unit; intact leaves
 // reserve more for their body collisions and eventual conversion into mulch.
 const accumulationBudget = 1000;
@@ -142,6 +145,24 @@ function bottomContact(x0, y0, x1, y1, width, height, gravity, reach = 0) {
     return { t, x, y, boundary: true, discard: position < 0 || position >= span };
 }
 
+// Walk the cells the segment actually enters, in order of boundary crossing.
+// At an exact corner only the diagonal cell has interior on the segment.
+function* crossedCells(x, y, dx, dy, end = 1) {
+    let column = Math.floor(x), row = Math.floor(y);
+    const sx = Math.sign(dx), sy = Math.sign(dy);
+    const stepX = sx ? 1 / Math.abs(dx) : Infinity;
+    const stepY = sy ? 1 / Math.abs(dy) : Infinity;
+    let tx = sx ? ((sx > 0 ? column + 1 : column) - x) / dx : Infinity;
+    let ty = sy ? ((sy > 0 ? row + 1 : row) - y) / dy : Infinity;
+    if (tx!==0&&ty!==0) yield { x:column, y:row, t:0 };
+    while (Math.min(tx, ty) <= end) {
+        const t = Math.min(tx, ty);
+        if (tx === t) { column += sx; tx += stepX; }
+        if (ty === t) { row += sy; ty += stepY; }
+        yield { x:column, y:row, t };
+    }
+}
+
 // Settled snow and mulch occupy explicit 2D cells. Obstacles stay fixed as gravity changes.
 class MaterialGrid {
     constructor(kind, cell = 3) {
@@ -152,6 +173,7 @@ class MaterialGrid {
         this.nextId = 1;
         this.active = new GravityActiveSet(id=>this.particles.get(id));
         this.time = 0;
+        this.appearanceRevision = 0;
         this.frontier = new Set();
         this.pending = new Set();
         this.tiles = new Map();
@@ -180,13 +202,22 @@ class MaterialGrid {
     empty(x, y) { const index = this.index(x, y); return index >= 0 && !this.grainAt(x,y) && !this.blocked(x, y) && !this.platforms?.at(x,y); }
     tileKey(x, y) { return `${Math.floor(x / this.tileCells)},${Math.floor(y / this.tileCells)}`; }
 
-    dirty(x, y) {
-        // Edge shaping depends on the four adjacent cells, including cells
-        // across cache-tile seams. Invalidate only this small neighbourhood.
+    dirty(x, y, ownDeposit = null) {
+        // Neighbors and short shadows can cross both tile and ownership boundaries.
+        this.appearanceRevision++;
         for(const [dx,dy] of materialShadingOffsets){
-            const cx=x+dx,cy=y+dy;if(this.index(cx,cy)<0)continue;
-            const key=this.tileKey(cx,cy),tile=this.tiles.get(key);
-            if(tile){tile.dirty=true;tile.dirtyCells.add((cy%this.tileCells)*this.tileCells+cx%this.tileCells);}
+            const nx=x+dx, ny=y+dy;
+            this.dirtyCell(nx,ny);
+            const neighbor=this.platforms?.grainAt(nx,ny,ownDeposit);
+            if (neighbor) neighbor.deposit.dirtyCell(neighbor.localX,neighbor.localY);
+        }
+    }
+    dirtyCell(x,y) {
+        if (this.index(x,y)<0) return;
+        const tile=this.tiles.get(this.tileKey(x,y));
+        if (tile) {
+            tile.dirty=true;
+            tile.dirtyCells.add((y%this.tileCells)*this.tileCells+x%this.tileCells);
         }
     }
     attach(p) {
@@ -240,6 +271,10 @@ class MaterialGrid {
     reflow() { for (const id of this.frontier) this.active.add(id); for (const tile of this.tiles.values()) { tile.dirty = true; tile.fullDirty = true; tile.canvas = null; } }
     setGravity(gravity) {
         if (!this.gate.accept(gravity, this.active.size > 0)) return false;
+        if (uprightSnow(this.gravity) !== uprightSnow(gravity)) {
+            this.appearanceRevision++;
+            for (const tile of this.tiles.values()) tile.dirty = tile.fullDirty = true;
+        }
         this.gravity = { ...gravity };
         this.active.reorder(gravity);
         for (const id of this.frontier) this.active.add(id);
@@ -267,7 +302,8 @@ class MaterialGrid {
         for (let ring = 0; ring <= radius && !target; ring++) {
             let best = -Infinity;
             for (let dy = -ring; dy <= ring; dy++) for (let dx = -ring; dx <= ring; dx++) {
-                if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring || !this.empty(x + dx, y + dy)) continue;
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring || !this.empty(x + dx, y + dy) ||
+                        p.landingDivider&&this.platforms?.allowsPlacement(p,x+dx,y+dy)===false) continue;
                 // Prefer free cells above the impact point, rather than inside a bank.
                 const score = -(dx * this.gravity.x + dy * this.gravity.y);
                 if (score > best) { best = score; target = { x: x + dx, y: y + dy }; }
@@ -275,14 +311,16 @@ class MaterialGrid {
         }
         if (!target) { p.x = x; p.y = y; this.pending.add(p.id); this.active.delete(p.id); this.frontier.delete(p.id); return false; }
         p.x = target.x; p.y = target.y;
+        p.landingDivider=0;
         this.cells[this.index(p.x, p.y)] = p.id;
         this.pending.delete(p.id); this.attach(p); this.active.add(p.id);
         this.dirty(p.x, p.y); this.wakeAt(p.x, p.y);
         return true;
     }
     add(x, y, grain = {}, fromLeaf = false) {
-        if(this.canAccumulate&&!this.canAccumulate(fromLeaf))return null;
-        const p = { ...grain, id: this.nextId++, kind: this.kind, mass: grain.mass ?? 1, anchor: 0, moving: false, falling: false, lastTime: this.time, phaseX: 0, phaseY: 0 };
+        const kind = grain.kind ?? this.kind;
+        if(this.canAccumulate&&!this.canAccumulate(fromLeaf,kind))return null;
+        const p = { ...grain, id: this.nextId++, kind, mass: grain.mass ?? 1, anchor: 0, moving: false, falling: false, lastTime: this.time, phaseX: 0, phaseY: 0 };
         this.particles.set(p.id, p);
         this.onAccumulate?.(p);
         this.setAnchor(p, grain.anchor ?? 0);
@@ -308,12 +346,16 @@ class MaterialGrid {
             return { p, point: transform ? transform(point) : point };
         });
         this.width = width; this.height = height;
-        this.cols = Math.max(1,Math.floor(width / this.cell)); this.rows = Math.max(1,Math.floor(height / this.cell));
+        this.cols = Math.max(1,Math.ceil(width / this.cell)); this.rows = Math.max(1,Math.ceil(height / this.cell));
         this.cells = new Uint32Array(this.cols * this.rows);
         this.solid = new Uint8Array(this.cells.length); this.owners = new Uint32Array(this.cells.length);
         this.active.clear(); this.frontier.clear(); this.pending.clear(); this.tiles.clear();
         this.rebuilding = true;
-        for (const { p, point } of positions) { const cell = this.coordinates(point.x, point.y); this.place(p, cell.x, cell.y, 2); }
+        for (const { p, point } of positions) {
+            const cell = this.coordinates(point.x, point.y);
+            p.phaseX=p.phaseY=0;
+            this.place(p, cell.x, cell.y, 2);
+        }
         this.rebuilding = false;
         this.redistributeOverflow();
     }
@@ -393,6 +435,7 @@ class MaterialGrid {
             const p = this.particles.get(id);
             budget.remaining -= 40;
             if (this.place(p, p.x, p.y, 2)) continue;
+            if (p.landingDivider) continue;
             // A bounded sweep finds distant room after a viewport shrinks.
             for (let i = 0; i < 32; i++) {
                 const index = (this.freeCursor ?? 0) % this.cells.length;
@@ -409,6 +452,7 @@ class MaterialGrid {
         const count = this.active.size ? Math.max(0,budget.remaining) : 0;
         const deadline = budget.deadline ?? (count ? this.clock() + 1.2 : Infinity);
         const g = this.gravity;
+        const settleSnowOnContact = uprightSnow(g)&&this.platforms?.records.size;
         const maxStep = Math.min(0.25, Math.max(0.12, seconds));
         const directions = [[-1,-1],[0,-1],[1,-1],[-1,0],[1,0],[-1,1],[0,1],[1,1]];
         for (let checked = 0; checked < count; checked++) {
@@ -419,34 +463,37 @@ class MaterialGrid {
             const dt = Math.min(maxStep, Math.max(0, this.time - (p.lastTime ?? this.time-seconds)));
             p.lastTime = this.time;
             if (!dt) { this.active.add(id); continue; }
-            const permitted = (x,y) => this.empty(p.x+x,p.y+y) && !(x&&y&&this.blocked(p.x+x,p.y)&&this.blocked(p.x,p.y+y));
+            const permitted = (x,y,fromX=p.x,fromY=p.y) => this.empty(x,y) &&
+                !(x!==fromX&&y!==fromY&&this.blocked(x,fromY)&&this.blocked(fromX,y));
             // Swept free fall: check every crossed cell, but update occupancy,
             // caches and neighbours only at the two endpoints. Powder falls
             // much faster than flakes without tunnelling through thin ledges.
-            p.fallSpeed = Math.min(660, (p.fallSpeed || 180) + 1100*dt);
+            p.fallSpeed = Math.min(660, (p.fallSpeed ?? 180) + 1100*dt);
             const distance = p.fallSpeed*dt/this.cell;
-            const travelX=g.x*distance+(p.phaseX||0),travelY=g.y*distance+(p.phaseY||0);
-            const steps=Math.max(1,Math.ceil(Math.max(Math.abs(travelX),Math.abs(travelY))));
-            let target=null,blocked=false,lastX=0,lastY=0;
-            for(let i=1;i<=steps;i++){
-                const x=Math.trunc(travelX*i/steps),y=Math.trunc(travelY*i/steps);
+            const travelX=g.x*distance,travelY=g.y*distance;
+            const x0=p.x+.5+p.phaseX,y0=p.y+.5+p.phaseY;
+            let target=null,blocked=false,lastX=p.x,lastY=p.y;
+            for(const {x,y} of crossedCells(x0,y0,travelX,travelY)){
                 if(x===lastX&&y===lastY)continue;
-                if(!permitted(x,y)){blocked=true;break;}
-                target={x:p.x+x,y:p.y+y};lastX=x;lastY=y;
+                if(!permitted(x,y,lastX,lastY)){blocked=true;break;}
+                target={x,y};lastX=x;lastY=y;
             }
-            p.phaseX=blocked?0:travelX-Math.trunc(travelX);
-            p.phaseY=blocked?0:travelY-Math.trunc(travelY);
+            p.phaseX=blocked?0:x0+travelX-lastX-.5;
+            p.phaseY=blocked?0:y0+travelY-lastY-.5;
             p.falling=!!target;
             if(!target&&blocked){
                 const dx=Math.round(g.x),dy=Math.round(g.y);
                 const below=this.index(p.x+dx,p.y+dy);
                 const support=below>=0?this.grainAt(p.x+dx,p.y+dy):null;
-                p.fallSpeed=0;
-                const friction=this.kind==="snow"?(p.moving?0.35:0.5):(p.moving?0.25:0.38);
+                p.fallSpeed=undefined;
+                const friction=p.kind==="snow"?(p.moving?0.35:0.5):(p.moving?0.25:0.38);
                 let best=friction;
+                const side = p.id % 2 ? -1 : 1;
                 for(const [x,y] of directions){
                     const downhill=(x*g.x+y*g.y)/Math.hypot(x,y);
-                    if(downhill>best&&permitted(x,y)){best=downhill;target={x:p.x+x,y:p.y+y};}
+                    if((downhill>best||target&&downhill===best&&(x*g.y-y*g.x)*side>0)&&permitted(p.x+x,p.y+y)){
+                        best=downhill;target={x:p.x+x,y:p.y+y};
+                    }
                 }
                 // A moving grain below must not suppress a valid downhill
                 // escape. Wait only when down AND the downhill diagonals are
@@ -458,9 +505,12 @@ class MaterialGrid {
                 }
             }
             if(target){
+                const movedDown=target.y>p.y;
                 this.unplace(p);p.x=target.x;p.y=target.y;p.moving=true;
                 this.setAnchor(p,0);this.cells[this.index(p.x,p.y)]=id;this.attach(p);
-                this.dirty(p.x,p.y);this.wakeAt(p.x,p.y);this.active.add(id);
+                this.dirty(p.x,p.y);this.wakeAt(p.x,p.y);
+                if (settleSnowOnContact&&p.kind==="snow"&&movedDown&&this.platforms.settleSnowContact(p)) continue;
+                this.active.add(id);
             }else if(!blocked){
                 // Preserve fractional motion instead of sleeping at low dt.
                 this.active.add(id);
@@ -472,21 +522,18 @@ class MaterialGrid {
                 const body=below>=0&&this.platforms&&this.leafAt(below)?.values().next().value;
                 const owner=below>=0?this.owners[below]||this.platforms?.at(bx,by)?.id||support?.anchor||body?.anchor||0:0;
                 this.setAnchor(p,owner);
-                if (owner && this.platforms?.joinGrain(p,support??body)) this.frontier.delete(id);
-                else this.refreshFrontier(id);
+                if (!owner || !this.platforms?.joinGrain(p,support??body)) this.refreshFrontier(id);
             }
         }
     }
 
-    hitAt(x, y, flake, leaf, testPlatform = true, skipNav = leaf?.skipNav, skipMoving = false) {
-        const index = this.index(Math.floor(x / this.cell), Math.floor(y / this.cell));
+    hitCell(x, y, flake, leaf, skipNav) {
+        const index = this.index(x, y);
         if (index < 0) return null;
         if (this.solid[index] && !(skipNav && this.owners[index] === 1)) {
             return { owner: this.owners[index], index };
         }
-        const platform = testPlatform && this.platforms?.at(Math.floor(x/this.cell),Math.floor(y/this.cell),skipNav,skipMoving);
-        if (platform) return { owner:platform.id, platform:true, index };
-        const p = this.grainAt(Math.floor(x/this.cell), Math.floor(y/this.cell));
+        const p = this.grainAt(x, y);
         if (p) {
             if (!(flake && p?.falling) && !(skipNav && p?.anchor === 1)) {
                 return { owner: p?.anchor ?? 0, particle: p.id, index };
@@ -503,35 +550,27 @@ class MaterialGrid {
         }
         return null;
     }
-    contact(x0, y0, x1, y1, reach = 0, flake = false, leaf, skipNav = leaf?.skipNav, previousAir) {
-        const dx = x1 - x0, dy = y1 - y0, g = leaf?.gravity ?? this.gravity;
+    contact(x0, y0, x1, y1, reach = 0, flake = false, leaf, skipNav = leaf?.skipNav, previousAir, airGravity) {
+        const dx = x1 - x0, dy = y1 - y0, g = leaf?.gravity ?? airGravity ?? this.gravity;
         const moving=previousAir&&this.platforms?.motions.size;
         const sweep=moving&&this.platforms.airContact(previousAir,x1,y1,reach,g,skipNav);
         if (leaf && dx * g.x + dy * g.y <= 0) return sweep||null;
-        const distance = Math.hypot(dx, dy), steps = Math.max(1, Math.ceil(distance / (this.cell * 0.5)));
         const bottom = bottomContact(x0, y0, x1, y1, this.width, this.height, g, reach);
-        const vertical=Math.abs(g.y)>=Math.abs(g.x);
-        let previous = this.coordinates(x0+g.x*reach,y0+g.y*reach);
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            if (bottom && t > bottom.t) break;
-            if (sweep&&t>sweep.t) return sweep;
-            const x = x0 + dx * t, y = y0 + dy * t;
-            const cell = this.coordinates(x+g.x*reach,y+g.y*reach);
-            const downhill = (vertical?(cell.y-previous.y)*g.y:(cell.x-previous.x)*g.x)>0;
-            const hit = this.hitAt(x + g.x * reach, y + g.y * reach, flake, leaf, downhill,skipNav,moving);
-            previous = cell;
+        const stationary = this.platforms?.stationaryContact(x0,y0,x1,y1,reach,g,skipNav,moving);
+        let first = bottom;
+        for (const hit of [sweep, stationary]) if (hit && (!first || hit.t < first.t)) first = hit;
+        const cell = this.cell;
+        for (const {x,y,t} of crossedCells((x0+g.x*reach)/cell,(y0+g.y*reach)/cell,dx/cell,dy/cell,first?.t??1)) {
+            const hit = this.hitCell(x,y,flake,leaf,skipNav);
             if (!hit) continue;
-            if (!leaf) return { ...hit, t, x, y };
-            // Place the contact point just outside the cell it entered.
-            const cx = hit.index % this.cols, cy = Math.floor(hit.index / this.cols);
-            const tx = dx ? ((cx + (dx < 0)) * this.cell - x0 - g.x * reach) / dx : -Infinity;
-            const ty = dy ? ((cy + (dy < 0)) * this.cell - y0 - g.y * reach) / dy : -Infinity;
-            const entry = Math.max(0, Math.min(t, Math.max(tx, ty)));
-            const rest = Math.max(0, entry - 0.01 / distance);
-            return { ...hit, t: entry, x: x0 + dx * rest, y: y0 + dy * rest, skipNav:leaf.skipNav };
+            const rest = leaf && t ? Math.max(0,t-.01/Math.hypot(dx,dy)) : t;
+            return { ...hit,t,x:x0+dx*rest,y:y0+dy*rest,skipNav };
         }
-        return sweep&&(!bottom||sweep.t<bottom.t)?sweep:bottom;
+        if (leaf && first===stationary && first?.t) {
+            const rest=Math.max(0,first.t-.01/Math.hypot(dx,dy));
+            return {...first,x:x0+dx*rest,y:y0+dy*rest};
+        }
+        return first;
     }
     wipe(x,y,radius) {
         const a=this.coordinates(x-radius,y-radius),b=this.coordinates(x+radius,y+radius);
@@ -542,8 +581,7 @@ class MaterialGrid {
         for(const id of [...this.pending]){const p=this.particles.get(id);if(Math.hypot((p.x+0.5)*this.cell-x,(p.y+0.5)*this.cell-y)<radius)this.remove(p);}
     }
     materialMask(x,y){
-        const occupied=(dx,dy)=>{const i=this.index(x+dx,y+dy);return i>=0&&!!this.cells[i];};
-        return (occupied(0,-1)?1:0)|(occupied(0,1)?2:0)|(occupied(-1,0)?4:0)|(occupied(1,0)?8:0);
+        return grainNeighbors.reduce((mask,[dx,dy],index)=>mask|(this.grainAt(x+dx,y+dy)?1<<index:0),0);
     }
     grainColor(p,mask=this.materialMask(p.x,p.y),x=p.x,y=p.y,shadeAt=(x,y)=>this.shadeAt(x,y)){
         // The grain's small variation travels with it, never flickers with
@@ -561,10 +599,10 @@ class MaterialGrid {
             }
         }
         shade=Math.max(-3,Math.min(3,shade));
-        const base=this.kind==="snow"?"#eff7ff":p.color||"#8e5b30",key=`${base}:${shade}`;
+        const kind=p.kind??this.kind, base=kind==="snow"?"#eff7ff":p.color||"#8e5b30",key=`${kind}:${base}:${shade}`;
         if(!this.shadeColors.has(key)){
             let rgb;
-            if(this.kind==="snow"){
+            if(kind==="snow"){
                 const palette=[[179,195,212],[199,212,225],[223,234,245],[235,244,253],[240,248,255],[245,251,255],[249,253,255]];
                 rgb=palette[shade+3];
             }else{
@@ -575,33 +613,59 @@ class MaterialGrid {
         }
         return this.shadeColors.get(key);
     }
-    drawGrain(ctx,x,y,left,top,mask=this.materialMask(x,y)) {
-        const up=mask&1,down=mask&2,west=mask&4,east=mask&8,s=this.cell;
-        if(!up&&!down&&!west&&!east){const inset=Math.max(0,(s-2)/2);ctx.rect(left+inset,top+inset,s-2*inset,s-2*inset);return;}
+    drawGrain(ctx,x,y,left,top,mask=this.materialMask(x,y),kind=this.kind,height=this.cell,width=this.cell,onBase=false) {
+        const up=mask&1,down=mask&2,west=mask&4,east=mask&8;
+        if (!(width>0&&height>0)) return;
+        if (!mask) {
+            if (kind === "snow") {
+                const x=left+width/2,y=top+height/2,radius=Math.min(1,width/2,height/2);
+                ctx.moveTo(x+radius,y);
+                ctx.arc(x,y,radius,0,Math.PI*2);
+            } else {
+                const w=Math.min(width,2),h=Math.min(height,2);
+                ctx.rect(left+(width-w)/2,top+(onBase?height-h:(height-h)/2),w,h);
+            }
+            return;
+        }
         // Merge neighbours into a continuous bank, with sub-cell bevels on
         // exposed corners rather than displaying the square physics lattice.
-        const r=Math.min(0.9,s/3),tl=!up&&!west?r:0,tr=!up&&!east?r:0,br=!down&&!east?r:0,bl=!down&&!west?r:0;
-        ctx.moveTo(left+tl,top);ctx.lineTo(left+s-tr,top);ctx.lineTo(left+s,top+tr);
-        ctx.lineTo(left+s,top+s-br);ctx.lineTo(left+s-br,top+s);ctx.lineTo(left+bl,top+s);
-        ctx.lineTo(left,top+s-bl);ctx.lineTo(left,top+tl);ctx.closePath();
+        const r=Math.min(.9,width/3,height/2),tl=!up&&!west?r:0,tr=!up&&!east?r:0,br=!down&&!east?r:0,bl=!down&&!west?r:0;
+        ctx.moveTo(left+tl,top);ctx.lineTo(left+width-tr,top);ctx.lineTo(left+width,top+tr);
+        ctx.lineTo(left+width,top+height-br);ctx.lineTo(left+width-br,top+height);ctx.lineTo(left+bl,top+height);
+        ctx.lineTo(left,top+height-bl);ctx.lineTo(left,top+tl);ctx.closePath();
     }
     shadeAt(x,y) {
         const index = this.index(x,y);
-        return index >= 0 && (this.cells[index] || this.solid[index] || this.platforms?.at(x,y));
+        return index >= 0 && (this.grainAt(x,y) || this.solid[index] || this.platforms?.at(x,y));
     }
     draw(ctx, layer = this, scale) {
         if (!layer.tiles.size) return;
         scale ??= canvasScale(ctx);
         const span=this.tileCells*this.cell;
+        // Align partial clears to backing pixels even when Obsidian is zoomed
+        // to a fractional device scale. The blit still uses CSS-pixel sizes.
+        const pixelsPerCell=Math.ceil(this.cell*scale);
+        const cacheScale=pixelsPerCell/this.cell;
+        const flatSnow=uprightSnow(this.gravity);
         for(const tile of layer.tiles.values()){
             if(!tile.ids.size){layer.tiles.delete(`${tile.x},${tile.y}`);continue;}
-            if(!tile.canvas||tile.scale!==scale){tile.canvas=ctx.canvas.ownerDocument.createElement("canvas");tile.canvas.width=tile.canvas.height=Math.ceil(span*scale);tile.scale=scale;tile.dirty=true;tile.fullDirty=true;}
+            if(!tile.canvas||tile.scale!==cacheScale){tile.canvas=ctx.canvas.ownerDocument.createElement("canvas");tile.canvas.width=tile.canvas.height=this.tileCells*pixelsPerCell;tile.scale=cacheScale;tile.dirty=true;tile.fullDirty=true;}
             if(tile.dirty){
-                const cached=tile.canvas.getContext("2d");cached.setTransform(scale,0,0,scale,0,0);
+                const cached=tile.canvas.getContext("2d");cached.setTransform(cacheScale,0,0,cacheScale,0,0);
                 const colors=new Map();
-                const add=(x,y)=>{const p=layer.grainAt(x,y);if(!p)return;
+                // Collision lookup can see neighboring layers, but each bitmap
+                // must contain only the grains that move with its own layer.
+                const add=(x,y)=>{const p=layer.localGrain(x,y);if(!p)return;
                     const mask=layer.materialMask(x,y),color=this.grainColor(p,mask,x,y,(x,y)=>layer.shadeAt(x,y));
-                    if(!colors.has(color))colors.set(color,[]);colors.get(color).push({x,y,mask});};
+                    // Give the base a flat contact edge even when no other
+                    // snow cell sits below it. Keep support out of the shading mask.
+                    const onBase=flatSnow&&(layer===this?y===this.rows-1:layer.grainRoots.has(p));
+                    const height=Math.min(onBase&&layer!==this?layer.contactHeight(p):this.cell,this.height-p.y*this.cell);
+                    const width=Math.min(this.cell,this.width-p.x*this.cell);
+                    const key=`${p.kind}:${color}`;
+                    if(!colors.has(key))colors.set(key,{color,kind:p.kind,points:[]});
+                    const flat=onBase&&(p.kind==="snow"||mask!==0);
+                    colors.get(key).points.push({x,y,mask:flat?mask|2:mask,height,width,onBase});};
                 if(tile.fullDirty){
                     cached.clearRect(0,0,span,span);
                     for(const id of tile.ids){const p=this.particles.get(id);if(p)add(layer.grainX?.(p)??p.x,layer.grainY?.(p)??p.y);}
@@ -612,8 +676,12 @@ class MaterialGrid {
                         add(worldX,worldY);
                     }
                 }
-                cached.globalAlpha=this.kind==="snow"?0.87:0.78;
-                for(const [color,points] of colors){cached.beginPath();for(const p of points)this.drawGrain(cached,p.x,p.y,(p.x-tile.x*this.tileCells)*this.cell,(p.y-tile.y*this.tileCells)*this.cell,p.mask);cached.fillStyle=color;cached.fill();}
+                for(const {color,kind,points} of colors.values()){
+                    cached.globalAlpha=kind==="snow"?0.87:0.78;
+                    cached.beginPath();
+                    for(const p of points)this.drawGrain(cached,p.x,p.y,(p.x-tile.x*this.tileCells)*this.cell,(p.y-tile.y*this.tileCells)*this.cell,p.mask,kind,p.height,p.width,p.onBase);
+                    cached.fillStyle=color;cached.fill();
+                }
                 tile.dirty=false;tile.fullDirty=false;tile.dirtyCells.clear();
             }
             ctx.drawImage(tile.canvas,(tile.x*this.tileCells+(layer.column??0))*this.cell,(tile.y*this.tileCells+(layer.row??0))*this.cell,span,span);
@@ -822,7 +890,7 @@ class LeafBodies {
         const mass = (p.mass ?? p.size * p.size / 100) / count;
         for (let i = 0; i < count; i++) {
             const offset = ((i + 0.5) / count - 0.5) * p.size;
-            grid.add(x + offset * g.y, y - offset * g.x, {mass, color:p.color, anchor}, fromLeaf);
+            grid.add(x + offset * g.y, y - offset * g.x, {kind:"mulch", mass, color:p.color, anchor}, fromLeaf);
         }
     }
     compact(seconds){
@@ -943,10 +1011,6 @@ class SurfaceDeposit {
         this.leaves=new Set();
         this.grainRoots=new Set();
         this.leafRoots=new Set();
-        this.move(platform);
-    }
-    // Position lives in the origin. Occupancy and the painted tiles stay local.
-    move(platform) {
         this.platform=platform;
         this.column=Math.floor((platform.originLeft??platform.left)/this.grid.cell);
         this.row=this.grid.platforms.faceRow(platform);
@@ -973,9 +1037,18 @@ class SurfaceDeposit {
     grainY(p) { return p.localY; }
     tileKey(x,y) { return this.grid.tileKey(x,y); }
     materialMask(x,y) {
-        return grainNeighbors.reduce((mask,[dx,dy],index)=>mask|(this.grainAt(x+dx,y+dy)?1<<index:0),0);
+        return this.grid.materialMask(x+this.column,y+this.row);
     }
-    shadeAt(x,y) { return this.grainAt(x,y) || this.grid.platforms.face(this.platform,x+this.column,y+this.row); }
+    shadeAt(x,y) {
+        x+=this.column;
+        y+=this.row;
+        return this.grid.grainAt(x,y)||this.grid.platforms.face(this.platform,x,y);
+    }
+    contactHeight(p) {
+        const cell=this.grid.cell;
+        const base=platformDepth(this.platform,(p.x+.5)*cell,true,1);
+        return base===null?cell:Math.max(0,Math.min(cell,base-p.y*cell));
+    }
     attachPosition(p,scale=1) {
         p.localX=p.x-this.column*scale;
         p.localY=p.y-this.row*scale;
@@ -1004,6 +1077,7 @@ class SurfaceDeposit {
         tile.ids.add(p.id);
         p.depositTile=tile;
         this.dirty(x,y);
+        this.grid.dirty(p.x,p.y,this);
         updateGrainBoundary(this,x,y);
     }
     removeGrain(p) {
@@ -1015,6 +1089,7 @@ class SurfaceDeposit {
         if (!tile.ids.size) this.tiles.delete(this.tileKey(x,y));
         this.detachPosition(p);
         this.dirty(x,y);
+        this.grid.dirty(p.x,p.y,this);
         updateGrainBoundary(this,x,y);
     }
     invalidateAppearance() {
@@ -1024,13 +1099,14 @@ class SurfaceDeposit {
         }
     }
     dirty(x,y) {
+        for (const [dx,dy] of materialShadingOffsets) this.dirtyCell(x+dx,y+dy);
+    }
+    dirtyCell(x,y) {
         const size=this.grid.tileCells;
-        for (const [dx,dy] of materialShadingOffsets) {
-            const cx=x+dx,cy=y+dy,tile=this.tiles.get(this.tileKey(cx,cy));
-            if (tile) {
-                tile.dirty=true;
-                tile.dirtyCells.add((cy-tile.y*size)*size+cx-tile.x*size);
-            }
+        const tile=this.tiles.get(this.tileKey(x,y));
+        if (tile) {
+            tile.dirty=true;
+            tile.dirtyCells.add((y-tile.y*size)*size+x-tile.x*size);
         }
     }
 }
@@ -1070,6 +1146,9 @@ function platformContact(p,x0,y0,x1,y1,reach,g) {
     } else if (start<low||start>=high) return null;
     if (enter>exit) return null;
     const nose=vertical?y0+g.y*reach:x0+g.x*reach;
+    const near=vertical?p.base:p.left, far=near+(vertical?p.height:p.width);
+    if (sign>0 ? nose+advance*exit<near||nose+advance*enter>far :
+        nose+advance*exit>far||nose+advance*enter<near) return null;
     const distance=t=>{
         const tangent=Math.max(low,Math.min(high-1e-8,start+slide*t));
         return sign*(nose+advance*t-platformDepth(p,tangent,vertical,sign));
@@ -1129,6 +1208,7 @@ class DepositPlatforms {
     }
     faceRow(p) {
         const y=p.base/this.grid.cell;
+        if (uprightSnow(this.grid.gravity)) return Math.ceil(y);
         return p.ledgeOnly?Math.round(y):Math.ceil(y-0.5);
     }
     face(p,x,y) {
@@ -1138,7 +1218,7 @@ class DepositPlatforms {
         if (Math.abs(g.y)>=Math.abs(g.x)) {
             if (px<0||px>=p.width) return false;
             if (p.ledgeOnly) return y===this.faceRow(p);
-            return y===(g.y>0?Math.ceil((p.base+curvedTop(p.shape,px))/cell-.5):
+            return y===(g.y>0?Math.ceil((p.base+curvedTop(p.shape,px))/cell-(uprightSnow(g)?.01:.5)):
                 Math.floor((p.base+p.height-curvedBottom(p.shape,px))/cell-.5));
         }
         if (p.ledgeOnly ? y!==this.faceRow(p) : py<0||py>=p.height) return false;
@@ -1171,15 +1251,17 @@ class DepositPlatforms {
         }
         return null;
     }
-    grainAt(x,y) {
+    grainAt(x,y,exclude,moving) {
         for (const group of this.groups) {
+            if (group===exclude||moving?.has(group)) continue;
             const grain=group.worldGrain(x,y);
             if (grain) return grain;
         }
     }
-    leafAt(x,y) {
+    leafAt(x,y,moving) {
         if (!this.leaves) return;
         for (const group of this.groups) {
+            if (moving?.has(group)) continue;
             const occupants=group.worldLeaves(x,y);
             if (occupants?.size) return occupants;
         }
@@ -1213,13 +1295,58 @@ class DepositPlatforms {
             this.byOwner.delete(group.platform.id);
         }
     }
+    dividerCatchRow(owner,x) {
+        const divider=this.records.get(owner), gravity=this.grid.gravity;
+        if (!divider?.ledgeOnly || gravity.y<=0 || Math.abs(gravity.x)>=.25) return;
+        const face=this.faceRow(divider);
+        if (face>0 && face<this.grid.rows &&
+            this.face(divider,x-1,face) && this.face(divider,x,face) && this.face(divider,x+1,face)) {
+            return face-1;
+        }
+    }
+    allowsPlacement(p,x,y) {
+        if (!p.landingDivider) return true;
+        const divider=this.records.get(p.landingDivider);
+        if (!divider||!uprightSnow(this.grid.gravity)) {
+            p.landingDivider=0;
+            return true;
+        }
+        // A crowded contact can spread onto the ledge or spill around its
+        // edge. A placement search must not skip through its supporting row.
+        const row=this.faceRow(divider);
+        return y<row||!this.face(divider,x,row);
+    }
+    catchOnDivider(p,owner) {
+        if (p.y!==this.dividerCatchRow(owner,p.x) || this.grid.localGrain(p.x,p.y)!==p) return false;
+        this.grid.setAnchor(p,owner);
+        return this.joinGrain(p);
+    }
+    settleSnowContact(p,support=this.grid.grainAt(p.x,p.y+1)) {
+        if (!support) {
+            const platform=this.at(p.x,p.y+1);
+            return platform?.ledgeOnly&&this.catchOnDivider(p,platform.id);
+        }
+        if (!support.deposit||support.falling||
+            this.grid.empty(p.x-1,p.y+1)||this.grid.empty(p.x+1,p.y+1)) return false;
+        this.grid.setAnchor(p,support.anchor);
+        return this.joinGrain(p,support);
+    }
     joinGrain(p,support) {
+        if (support&&support.deposit?.platform.id!==p.anchor) return false;
         const group=this.groupFor(p.anchor);
         if (!group) return false;
+        if (this.grid.localGrain(p.x,p.y)!==p||this.grainAt(p.x,p.y)) {
+            this.removeIfEmpty(group);
+            return false;
+        }
+        p.moving=p.falling=false;
+        p.phaseX=p.phaseY=0;
+        p.fallSpeed=undefined;
         this.grid.unplace(p,true);
         this.grid.active.delete(p.id);
+        this.grid.frontier.delete(p.id);
         group.addGrain(p);
-        if (support) {
+        if (support?.deposit===group) {
             p.supportGrain=support;
             (support.grainDependents??=new Set()).add(p);
         } else group.grainRoots.add(p);
@@ -1256,11 +1383,14 @@ class DepositPlatforms {
             }
         }
     }
-    releaseGrain(p,place=true) {
+    releaseGrain(p,place=true,fromRest=false) {
         if (!p.deposit) return;
+        const {platform}=p.deposit;
         this.removeGrain(p);
         this.grid.setAnchor(p,0);
         p.lastTime=this.grid.time;
+        if (fromRest) p.fallSpeed=0;
+        else if (place&&platform.ledgeOnly&&p.kind==="snow"&&p.y<this.faceRow(platform)) p.landingDivider=platform.id;
         if (place) this.grid.place(p,p.x,p.y);
     }
     removeGrain(p) {
@@ -1274,18 +1404,18 @@ class DepositPlatforms {
         const g=this.grid.gravity;
         for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
             const downhill=-(dx*g.x+dy*g.y)/Math.hypot(dx,dy);
-            const friction=this.grid.kind==="snow"?.5:.38;
-            if (!(downhill>friction)) continue;
             const p=group.worldGrain(x+dx,y+dy);
+            const friction=p?.kind==="snow"?.5:.38;
+            if (!(downhill>friction)) continue;
             if (p) {
                 this.releaseGrain(p);
                 this.releaseGrainDependents(p);
             }
         }
     }
-    release(group,place=true) {
+    release(group,place=true,fromRest=false) {
         for (const p of group.leaves) this.leaves.releaseSupport(p);
-        for (const p of group.grains.values()) this.releaseGrain(p,place);
+        for (const p of group.grains.values()) this.releaseGrain(p,place,fromRest);
     }
     moved(old,p) {
         return old.left!==p.left||old.base!==p.base||old.width!==p.width||old.height!==p.height||
@@ -1303,7 +1433,63 @@ class DepositPlatforms {
             }
         }
     }
-    sweep(old,p,translations) {
+    dirtyGrainSeams(group) {
+        const {grid}=this;
+        const {column,row}=group;
+        if (!group.grains.size) return;
+        const left=group.left+column-3,right=group.right+column+3;
+        const top=group.top+row-3,bottom=group.bottom+row+3;
+        const span=grid.tileCells;
+        let nearby=[...this.groups].some(other=>other!==group&&other.grains.size&&
+            other.left+other.column<=right&&other.right+other.column>=left&&
+            other.top+other.row<=bottom&&other.bottom+other.row>=top);
+        for (let y=Math.floor(top/span);!nearby&&y<=Math.floor(bottom/span);y++) {
+            for (let x=Math.floor(left/span);!nearby&&x<=Math.floor(right/span);x++) {
+                nearby=!!grid.tiles.get(depositCellKey(x,y))?.ids.size;
+            }
+        }
+        if (!nearby) return;
+        for (const p of this.boundaryGrains(group,group.left,group.top,group.right,group.bottom)) {
+            grid.dirty(p.x,p.y,group);
+            for (const [dx,dy] of materialShadingOffsets) {
+                const x=p.localX+column-dx,y=p.localY+row-dy;
+                if (grid.localGrain(x,y)||this.grainAt(x,y,group)) {
+                    group.dirtyCell(p.localX,p.localY);
+                    break;
+                }
+            }
+        }
+    }
+    translateBanks(translations) {
+        const {grid}=this, collisions=[], reserved=new Set();
+        for (const [group,{columns,rows}] of translations) {
+            this.dirtyGrainSeams(group);
+            for (const grain of group.grains.values()) {
+                const x=grain.x+columns,y=grain.y+rows,index=grid.index(x,y);
+                const face=this.at(x,y);
+                if (index<0||reserved.has(index)||grid.solid[index]||grid.cells[index]||grid.leafCells?.has(index)||
+                    this.grainAt(x,y,group,translations)||this.leafAt(x,y,translations)||face&&face.id!==group.platform.id) {
+                    collisions.push({grain,x,y});
+                } else if (translations.size>1) reserved.add(index);
+            }
+        }
+        // Reserve destinations together so banks scrolling as one do not
+        // collide with each other's previous positions.
+        for (const {grain} of collisions) grid.unplace(grain,true);
+        for (const [group,{columns,rows}] of translations) {
+            group.column+=columns;
+            group.row+=rows;
+        }
+        for (const group of translations.keys()) this.dirtyGrainSeams(group);
+        for (const {grain,x,y} of collisions) {
+            this.releaseGrainDependents(grain);
+            grid.setAnchor(grain,0);
+            grain.lastTime=grid.time;
+            grain.fallSpeed=0;
+            grid.place(grain,x,y);
+        }
+    }
+    sweep(old,p,translations,released) {
         const {grid}=this,cell=grid.cell,g=grid.gravity;
         const vertical=Math.abs(g.y)>=Math.abs(g.x),sign=Math.sign(vertical?g.y:g.x);
         const dx=p.left-old.left,dy=p.base-old.base;
@@ -1319,9 +1505,18 @@ class DepositPlatforms {
         const hits=new Map(), leaves=new Map();
         const test=(grain,from=old) => {
             const {x,y}=grain;
-            if (hits.has(grain)||(y+.5)*cell<clipTop||(y+.5)*cell>clipBottom) return;
-            const hit=this.sweptContact(from,p,(x+.5)*cell,(y+.5)*cell,vertical,sign,cell/2);
-            if (hit) hits.set(grain,{x:hit.x,y:Math.max(clipTop,Math.min(clipBottom-.01,hit.y))});
+            if (hits.has(grain)||released?.get(grain)===p.id||(y+.5)*cell<clipTop||(y+.5)*cell>clipBottom) return;
+            const centerY=(y+.5)*cell, radius=cell/2;
+            // A rising ledge can start in the lower half of its first
+            // grain, even above the floor. Its center is still above the ledge.
+            const ledgeOverlap=p.ledgeOnly&&vertical&&sign>0&&
+                from.base>=centerY&&from.base<centerY+radius;
+            const reach=ledgeOverlap?Math.max(0,from.base-centerY-1e-7):radius;
+            const hit=this.sweptContact(from,p,(x+.5)*cell,centerY,vertical,sign,reach);
+            if (hit) {
+                const targetY=hit.y-(radius-reach);
+                hits.set(grain,{x:hit.x,y:Math.max(clipTop,Math.min(clipBottom-.01,targetY))});
+            }
         };
         for (const grain of this.boundaryGrains(grid,left,top,right,bottom)) test(grain);
         for (const group of this.groups) {
@@ -1354,7 +1549,7 @@ class DepositPlatforms {
         for (const [grain,target] of hits) {
             const x=grain.x-(vertical?0:sign),y=grain.y-(vertical?sign:0);
             const next=grid.grainAt(x,y);
-            if (!next||next.anchor===p.id) continue;
+            if (!next||next.anchor===p.id||released?.get(next)===p.id) continue;
             const candidate={x:target.x-(vertical?0:sign*cell),y:target.y-(vertical?sign*cell:0)};
             const center=vertical?(y+.5)*cell:(x+.5)*cell;
             if (((vertical?candidate.y:candidate.x)-center)*sign>=0) continue;
@@ -1367,7 +1562,7 @@ class DepositPlatforms {
             this.releaseGrainDependents(grain);
             grid.setAnchor(grain,0);
             const spot=grid.coordinates(target.x,target.y);
-            grid.place(grain,spot.x,spot.y);
+            if (grid.place(grain,spot.x,spot.y)) this.catchOnDivider(grain,p.id);
         }
         for (const [leaf,target] of leaves) {
             this.leaves.releaseSupport(leaf);
@@ -1384,9 +1579,10 @@ class DepositPlatforms {
             this.releaseGrainDependents(p);
         }
         for (const p of group.leafRoots) {
-            const reach=leafReach(p)+grid.cell/2;
-            const x=Math.floor((p.x+g.x*reach)/grid.cell),y=Math.floor((p.y+g.y*reach)/grid.cell);
-            if (!this.face(platform,x,y)) this.leaves.releaseSupport(p);
+            const vertical=Math.abs(g.y)>=Math.abs(g.x), sign=Math.sign(vertical?g.y:g.x), reach=leafReach(p);
+            const x=p.x+g.x*reach,y=p.y+g.y*reach;
+            const depth=platformDepth(platform,vertical?x:y,vertical,sign);
+            if (depth===null||Math.abs(depth-(vertical?y:x))>grid.cell+.02) this.leaves.releaseSupport(p);
         }
     }
     recordMotion(old,p) {
@@ -1415,6 +1611,19 @@ class DepositPlatforms {
         }
         return best;
     }
+    stationaryContact(x0,y0,x1,y1,reach,g,skipNav,skipMoving) {
+        const first=Math.floor((Math.min(x0,x1)+g.x*reach)/64),last=Math.floor((Math.max(x0,x1)+g.x*reach)/64);
+        let best=null;
+        for (let band=first;band<=last;band++) for (const p of this.buckets.get(band)??[]) {
+            if ((skipNav&&p.id===1)||(skipMoving&&this.motions.has(p.id))) continue;
+            const hit=platformContact(p,x0,y0,x1,y1,reach,g);
+            const faceY=hit&&hit.y+g.y*reach;
+            if (hit&&(!best||hit.t<best.t)&&faceY>=(p.clipTop??0)&&faceY<(p.clipBottom??this.grid.height)) {
+                best={...hit,owner:p.id,platform:true,skipNav};
+            }
+        }
+        return best;
+    }
     update(next,offscreen) {
         const previous=this.records,previousOffscreen=this.offscreen;
         this.records=next;
@@ -1422,26 +1631,58 @@ class DepositPlatforms {
         this.index();
         this.clearMotion();
         const translations=new Map();
+        const supports=new Map();
+        let released;
+        const g=this.grid.gravity, vertical=Math.abs(g.y)>=Math.abs(g.x);
         for (const group of this.groups) {
             const old=group.platform,p=next.get(old.id);
-            if (!p) this.release(group);
-            else {
-                translations.set(group,{column:group.column,row:group.row,dx:p.left-old.left,dy:p.base-old.base});
-                group.move(p);
-                const inset=p.left-(p.originLeft??p.left),oldInset=old.left-(old.originLeft??old.left);
-                const g=this.grid.gravity,heightRelevant=Math.abs(g.x)>Math.abs(g.y)||g.y<0;
-                if (Math.abs(p.width-old.width)>.01||(heightRelevant&&Math.abs(p.height-old.height)>.01)||
-                    Math.abs(inset-oldInset)>.01||p.shapeKey!==old.shapeKey) {
-                    this.checkSupports(group);
-                    group.invalidateAppearance();
+            if (!p) {
+                // Release once. The final sweep of this same surface must
+                // not pick up the grains it just let go.
+                if (offscreen.has(old.id)) {
+                    released??=new Map();
+                    for (const grain of group.grains.values()) released.set(grain,old.id);
                 }
+                this.release(group,true,true);
+            } else {
+                const cell=this.grid.cell, dx=p.left-old.left, dy=p.base-old.base;
+                const columns=Math.floor((p.originLeft??p.left)/cell)-Math.floor((old.originLeft??old.left)/cell);
+                const rows=this.faceRow(p)-this.faceRow(old);
+                const downstream=vertical?rows*g.y:columns*g.x;
+                const across=vertical?columns:rows;
+                // A one-way face can push a bank uphill. It can't pull the
+                // bank downward or carry it sideways through empty space.
+                if (downstream>0) {
+                    this.release(group,true,true);
+                    continue;
+                }
+                const lifted=vertical?rows:columns;
+                if (lifted) {
+                    translations.set(group,{column:group.column,row:group.row,dx:vertical?0:dx,dy:vertical?dy:0,
+                        columns:vertical?0:columns,rows:vertical?rows:0});
+                }
+                supports.set(group,{p,across,dy,rows});
+            }
+        }
+        if (translations.size) this.translateBanks(translations);
+        for (const [group,{p,across,dy,rows}] of supports) {
+            const old=group.platform;
+            group.platform=p;
+            if (uprightSnow(g)&&Math.abs(dy-(vertical?rows:0)*this.grid.cell)>1e-8) {
+                for (const grain of group.grainRoots) group.dirtyCell(grain.localX,grain.localY);
+            }
+            const inset=p.left-(p.originLeft??p.left),oldInset=old.left-(old.originLeft??old.left);
+            if (across||Math.abs(p.width-old.width)>.01||((!vertical||g.y<0)&&Math.abs(p.height-old.height)>.01)||
+                Math.abs(inset-oldInset)>.01||p.shapeKey!==old.shapeKey) {
+                this.checkSupports(group);
+                group.invalidateAppearance();
             }
         }
         for (const surfaces of [next,offscreen]) for (const [id,p] of surfaces) {
             const old=previous.get(id)??previousOffscreen.get(id);
             if (old&&this.moved(old,p)) {
                 this.recordMotion(old,p);
-                this.sweep(old,p,translations);
+                this.sweep(old,p,translations,released);
             }
         }
     }
@@ -1449,59 +1690,90 @@ class DepositPlatforms {
 
 class MaterialWorld {
     constructor(mode,capacity=accumulationBudget){
-        this.mode=mode;this.isMaterialWorld=true;this.capacity=capacity;
+        this.mode=mode;this.isMaterialWorld=true;
         this.grid=new MaterialGrid(mode==="snow"?"snow":"mulch");
-        this.leaves=mode==="leaves"?new LeafBodies(this.grid):null;
-        this.deposits = [];
-        this.births = 0;
-        this.spawnRate = 0;
+        this.materials=new Map();
+        this.depositCount=0;
         this.grid.onAccumulate = p => this.registerDeposit(p);
         this.grid.onRemove = p => this.unregisterDeposit(p);
-        this.grid.canAccumulate = fromLeaf => fromLeaf ? this.deposits.length < materialMemoryCeiling : this.canDeposit();
-        if (this.leaves) {
-            this.leaves.onAccumulate = p => this.registerDeposit(p);
-            this.leaves.onRemove = p => this.unregisterDeposit(p);
-            this.leaves.canAccumulate = () => this.canDeposit();
-        }
+        this.grid.canAccumulate = (fromLeaf,kind) => fromLeaf ? this.depositCount < materialMemoryCeiling :
+            this.canDeposit(kind==="snow"?"snow":"leaves");
         this.width=this.height=0;this.ownerIds=new WeakMap();this.nextOwner=2;
-        this.platforms=this.grid.platforms=new DepositPlatforms(this.grid,this.leaves);
+        this.platforms=this.grid.platforms=new DepositPlatforms(this.grid,null);
+        this.material(mode).capacity=capacity;
     }
+    material(mode=this.mode) {
+        let state=this.materials.get(mode);
+        if (!state) {
+            state={capacity:accumulationBudget,deposits:[],births:0,spawnRate:0,retiring:false,accumulate:true};
+            this.materials.set(mode,state);
+            if (mode==="leaves") {
+                this.leaves=this.platforms.leaves=new LeafBodies(this.grid);
+                this.leaves.gravity={...this.grid.gravity};
+                this.leaves.gate.angle=this.grid.gate.angle;
+                this.leaves.onAccumulate = p => this.registerDeposit(p);
+                this.leaves.onRemove = p => this.unregisterDeposit(p);
+                this.leaves.canAccumulate = () => this.canDeposit("leaves");
+            }
+        }
+        return state;
+    }
+    setMode(mode) {
+        this.material(mode);
+        this.mode=mode;
+        this.grid.kind=mode==="snow"?"snow":"mulch";
+    }
+    get capacity(){return this.material().capacity;}
+    set capacity(value){this.material().capacity=value;}
+    get accumulate(){return this.material().accumulate;}
+    set accumulate(value){this.material().accumulate=value;}
+    get retiring(){return this.material().retiring;}
+    set retiring(value){this.material().retiring=value;}
+    get deposits(){return this.material().deposits;}
+    get births(){return this.material().births;}
+    set births(value){this.material().births=value;}
     get accumulationUsed(){return this.grid.particles.size+(this.leaves?.capacityUsed??0);}
     registerDeposit(p) {
-        p.depositIndex = this.deposits.length;
-        this.deposits.push(p);
-        this.births++;
+        const state=this.material(p.kind==="snow"?"snow":"leaves");
+        p.depositIndex = state.deposits.length;
+        state.deposits.push(p);
+        state.births++;
+        this.depositCount++;
     }
     unregisterDeposit(p) {
-        const index = p.depositIndex, last = this.deposits.pop();
+        const {deposits}=this.material(p.kind==="snow"?"snow":"leaves");
+        const index = p.depositIndex, last = deposits.pop();
         if (last !== p) {
-            this.deposits[index] = last;
+            deposits[index] = last;
             last.depositIndex = index;
         }
         p.depositIndex = undefined;
+        this.depositCount--;
     }
-    canDeposit() {
-        return this.accumulate !== false && this.capacity > 0 && this.deposits.length < materialMemoryCeiling;
+    canDeposit(mode=this.mode) {
+        const state=this.material(mode);
+        return state.accumulate && state.capacity > 0 && this.depositCount < materialMemoryCeiling;
     }
     decay(seconds) {
         if (!(seconds > 0)) return;
         const smoothing = -Math.expm1(-seconds / 2);
-        this.spawnRate += (this.births / seconds - this.spawnRate) * smoothing;
-        this.births = 0;
-        const population = this.deposits.length;
-        if (!population) return;
-
-        // Outgoing and disabled scenes have no sustained input. Keep them
-        // draining with a fixed hazard so their last grains can disappear.
-        const expected = this.retiring || !this.capacity || this.accumulate === false
-            ? population * seconds / 20
-            : population / this.capacity * this.spawnRate * seconds;
-        const whole = Math.floor(expected);
-        const count = Math.min(population, whole + (expected > whole && Math.random() < expected - whole ? 1 : 0));
-        for (let i = 0; i < count; i++) {
-            const p = this.deposits[Math.floor(Math.random() * this.deposits.length)];
-            if (this.leaves?.items.has(p)) this.leaves.remove(p);
-            else this.grid.remove(p);
+        for (const state of this.materials.values()) {
+            const {deposits, capacity}=state;
+            state.spawnRate += (state.births / seconds - state.spawnRate) * smoothing;
+            state.births = 0;
+            const population = deposits.length;
+            if (!population) continue;
+            // Age each material independently during overlapping seasons.
+            const expected = state.retiring || !capacity || !state.accumulate
+                ? population * seconds / 20
+                : population / capacity * state.spawnRate * seconds;
+            const whole = Math.floor(expected);
+            const count = Math.min(population, whole + (expected > whole && Math.random() < expected - whole ? 1 : 0));
+            for (let i = 0; i < count; i++) {
+                const p = deposits[Math.floor(Math.random() * deposits.length)];
+                if (this.leaves?.items.has(p)) this.leaves.remove(p);
+                else this.grid.remove(p);
+            }
         }
     }
     resize(width,height){if(width===this.width&&height===this.height)return;this.width=width;this.height=height;this.leaves?.resize(width,height);this.grid.resize(width,height);this.obstacleKey=null;}
@@ -1519,11 +1791,12 @@ class MaterialWorld {
     idFor(element,index){let ids=this.ownerIds.get(element);if(!ids){ids=[];this.ownerIds.set(element,ids);}return ids[index]??=this.nextOwner++;}
     updateSurfaces(manager,nav) {
         const key=`${manager?.revision??0}:${this.width}:${this.height}:${nav?.edgeLeft}:${nav?.edgeRight}:${nav?.base}:${nav?.height}:${nav?.radius}`;
-        if (key === this.obstacleKey) {
+        if (manager === this.obstacleManager && key === this.obstacleKey) {
             this.platforms.clearMotion();
             return;
         }
         this.obstacleKey = key;
+        this.obstacleManager = manager;
         const platforms = new Map();
         for (const [element, fragments] of manager?.records ?? []) {
             for (const [i,surface] of fragments.entries()) {
@@ -1540,32 +1813,90 @@ class MaterialWorld {
             offscreen.set(id,{...surface,id,element});
         }
         this.platforms.update(platforms,offscreen);
+        this.grid.appearanceRevision++;
     }
-    contact(x0,y0,x1,y1,reach=0,flake=false,skipNav=false,previousAir){
-        const leaf = this.leaves ? {gravity:this.gravity ?? this.leaves.gravity, skipNav} : undefined;
-        return this.grid.contact(x0, y0, x1, y1, reach, flake || !!leaf, leaf,skipNav,previousAir);
+    contact(x0,y0,x1,y1,reach=0,flake=false,skipNav=false,previousAir,mode=this.mode,airGravity){
+        const leaf = mode==="leaves" ? {gravity:airGravity??this.gravity??this.grid.gravity, skipNav} : undefined;
+        return this.grid.contact(x0, y0, x1, y1, reach, flake || !!leaf, leaf,skipNav,previousAir,airGravity);
     }
-    landAt(hit,p,grain=false){
-        if(!this.canDeposit())return;
-        if(this.mode==="leaves"&&!p?.dust){
+    landAt(hit,p,grain=false,mode=this.mode){
+        if(!this.canDeposit(mode))return;
+        if(mode==="leaves"&&!p?.dust){
             this.leaves.depositMulch(p, hit.x, hit.y, false, hit.owner);
             return;
         }
         const g=this.gravity??{x:0,y:1},x=hit.x-g.x*1.6,y=hit.y-g.y*1.6;
         const area=grain||p?.dust?this.grid.cell**2:Math.PI*(p.size/2)**2;
         const count=grain||p?.dust?1:Math.max(1,Math.round(area/(this.grid.cell**2)));
-        for(let i=0;i<count;i++)this.grid.add(x+g.y*((i+0.5)/count-0.5)*(p?.size??2),y-g.x*((i+0.5)/count-0.5)*(p?.size??2),{mass:p?.mass? p.mass/count:area/100/count,anchor:hit.owner??0,color:p?.color});
+        const settlesOnBase=mode==="snow"&&uprightSnow(g);
+        const support=settlesOnBase&&this.grid.particles.get(hit.particle);
+        const bankRow=support&&!support.falling?support.y:undefined;
+        for (let i=0;i<count;i++) {
+            const offset=((i+.5)/count-.5)*(p?.size??2);
+            const px=x+g.y*offset, py=y-g.x*offset;
+            const owner=hit.owner??0, column=Math.floor(px/this.grid.cell);
+            const divider=settlesOnBase&&this.platforms.records.get(owner);
+            const landingDivider=divider?.ledgeOnly?owner:0;
+            const row=hit.platform?this.platforms.dividerCatchRow(owner,column):undefined;
+            const catchHere=row!==undefined&&this.grid.empty(column,row);
+            const bankSupport=bankRow>0&&(support.deposit
+                ?support.deposit.worldGrain(column,bankRow)
+                :this.grid.localGrain(column,bankRow));
+            // The collision point is the flake's center, offset by its
+            // radius. Start new grains against the floor or the struck bank.
+            const restRow=catchHere?row
+                :settlesOnBase&&hit.boundary?this.grid.rows-1
+                :bankSupport&&this.grid.empty(column,bankRow-1)?bankRow-1
+                :landingDivider&&this.platforms.face(divider,column,this.platforms.faceRow(divider))
+                    ?Math.min(Math.floor(py/this.grid.cell),this.platforms.faceRow(divider)-1)
+                    :undefined;
+            const deposit=this.grid.add(px,restRow===undefined?py:(restRow+.5)*this.grid.cell,{
+                kind:mode==="snow"?"snow":"mulch",mass:p?.mass?p.mass/count:area/100/count,anchor:owner,color:p?.color,landingDivider
+            });
+            if (catchHere&&deposit) this.platforms.catchOnDivider(deposit,owner);
+            else if (bankSupport?.deposit&&deposit?.x===column&&deposit.y===restRow)
+                this.platforms.settleSnowContact(deposit,bankSupport);
+        }
     }
     depthAt(){return 0;}
     step(seconds,budget={remaining:1600,bodies:48},decaySeconds=seconds){
+        // Wake grains whose supports decay before stepping the solver.
+        this.decay(decaySeconds);
         const start=this.grid.clock();budget.deadline??=start+1.2;budget.bodyDeadline??=start+(this.leaves?4:2.4);
         this.grid.step(seconds,budget);
         this.leaves?.step(seconds,budget);
-        this.decay(decaySeconds);
     }
     draw(ctx){
         if (!this.grid.tiles.size&&!this.leaves?.tiles.size&&!this.leaves?.active.size&&!this.platforms.groups.size) return;
         const scale=canvasScale(ctx);
+        const pixelsPerCell=this.grid.cell*scale;
+        if (Math.abs(pixelsPerCell-Math.round(pixelsPerCell))<1e-8) {
+            this.drawLayers(ctx,scale);
+            return;
+        }
+
+        // Composite where every cell edge is a whole backing pixel. Scaling
+        // translucent tiles separately would fade both sides of a shared edge.
+        const cacheScale=Math.ceil(pixelsPerCell)/this.grid.cell;
+        const width=this.width*cacheScale,height=this.height*cacheScale;
+        const canvas=this.materialCanvas??=ctx.canvas.ownerDocument.createElement("canvas");
+        const sourceWidth=Math.ceil(width),sourceHeight=Math.ceil(height);
+        if (canvas.width!==sourceWidth||canvas.height!==sourceHeight) {
+            canvas.width=sourceWidth;
+            canvas.height=sourceHeight;
+            this.paintedMaterial=undefined;
+        }
+        const appearance=`${this.grid.appearanceRevision}:${width}:${height}:${cacheScale}`;
+        if (this.paintedMaterial!==appearance||this.leaves?.items.size) {
+            const cached=canvas.getContext("2d");
+            cached.setTransform(cacheScale,0,0,cacheScale,0,0);
+            cached.clearRect(0,0,sourceWidth/cacheScale,sourceHeight/cacheScale);
+            this.drawLayers(cached,cacheScale);
+            this.paintedMaterial=appearance;
+        }
+        ctx.drawImage(canvas,0,0,width,height,0,0,this.width,this.height);
+    }
+    drawLayers(ctx,scale) {
         if (this.grid.tiles.size) this.grid.draw(ctx,this.grid,scale);
         this.leaves?.draw(ctx,scale);
         for (const group of this.platforms.groups) {
@@ -2361,7 +2692,7 @@ class ClickableSurfaces {
         if(this.weather.accumulate===false)return;
         const { surface, x, y } = hit;
         if(this.weather.floor?.isMaterialWorld){
-            this.weather.floor.landAt({...hit,owner:this.weather.floor.idFor?.(surface.element,surface.fragmentIndex??0)},particle,grain);
+            this.weather.floor.landAt({...hit,owner:this.weather.floor.idFor?.(surface.element,surface.fragmentIndex??0)},particle,grain,this.weather.mode);
             return;
         }
         if (!surface.pile) surface.runoff.push({ x: x - surface.left, speed: randomBetween(70, 120) });
@@ -2462,7 +2793,7 @@ function orderedWeatherParticles(particles,mode,width,height,gravity){
 }
 
 class SettlingWeather {
-    constructor(overlay, mode, effect, workspace, accumulate = true, { gravity = true, scrollInfluence = true } = {}) {
+    constructor(overlay, mode, effect, workspace, accumulate = true, { gravity = true, scrollInfluence = true } = {}, materialWorld) {
         this.canvas = overlay.ownerDocument.createElement("canvas");
         this.canvas.className = "seasonal-ambience-weather";
         overlay.appendChild(this.canvas);
@@ -2475,9 +2806,15 @@ class SettlingWeather {
         const capacity=accumulationLimit(accumulate);
         this.accumulate=capacity>0;
         this.sceneCamera = new SceneCamera(workspace, scrollInfluence);
-        this.floor = mode === "rain" ? new WaterPool() : new MaterialWorld(mode,capacity);
-        this.floor.capacity=capacity;
-        this.floor.accumulate=this.accumulate;
+        this.floor = mode === "rain" ? new WaterPool() : materialWorld??new MaterialWorld(mode,capacity);
+        if (this.floor.isMaterialWorld) {
+            this.floor.emitters??=new Set();
+            this.floor.emitters.add(this);
+            this.floor.driver??=this;
+        }
+        const population=this.floor.isMaterialWorld?this.floor.material(mode):this.floor;
+        population.capacity=capacity;
+        population.accumulate=this.accumulate;
         this.nav = null;
         this.particles = [];
         this.released = [];
@@ -2506,16 +2843,22 @@ class SettlingWeather {
         this.setGravityEnabled(gravity);
         this.syncMotion = () => {
             this.window.cancelAnimationFrame(this.frame);
+            this.frame = undefined;
             this.lastTime = undefined;
             this.nextFrame = undefined;
-            if (!this.motion.matches && this.ctx) this.frame = this.window.requestAnimationFrame(this.tick);
+            if (!this.motion.matches && this.ctx && (!this.floor.driver||this.floor.driver===this)) {
+                this.frame = this.window.requestAnimationFrame(this.tick);
+            }
         };
         this.motion.addEventListener("change", this.syncMotion);
         this.tick = time => {
             this.frame = this.window.requestAnimationFrame(this.tick);
             const elapsed = time - (this.lastTime ?? time);
             const interval = 1000 / (this.frameRate ?? defaultFrameRate);
-            if (this.onDrained && !this.hasMovingWeather()) {
+            const sleeping=this.onDrained&&!this.hasMovingWeather();
+            const supportsChanged=sleeping&&(this.floor.grid?.tiles.size||this.floor.platforms?.groups.size)&&
+                (this.clickables?.dirty||this.clickables?.animations.size);
+            if (sleeping&&!supportsChanged) {
                 if (this.lastTime !== undefined && elapsed < 1000) return;
             } else {
                 const next = nextAnimationDeadline(time, this.nextFrame, interval);
@@ -2523,7 +2866,8 @@ class SettlingWeather {
                 this.nextFrame = next;
             }
             this.lastTime = time;
-            const maxStep = Math.max(0.07, (interval + 1) / 1000);
+            const maxStep = this.floor.isMaterialWorld ? (sleeping?solidTimeStep:solidCatchUpLimit) :
+                Math.max(0.07,(interval+1)/1000);
             this.render(Math.min(elapsed / 1000, maxStep), Math.min(elapsed / 1000, 1));
         };
         this.syncMotion();
@@ -2532,9 +2876,10 @@ class SettlingWeather {
     configure(accumulation, { gravity = true, scrollInfluence = true } = {}) {
         const capacity = accumulationLimit(accumulation);
         this.accumulate = capacity > 0;
-        this.floor.capacity = capacity;
-        this.floor.accumulate = this.accumulate;
-        if (this.floor.isMaterialWorld) this.floor.retiring = false;
+        const population=this.floor.isMaterialWorld?this.floor.material(this.mode):this.floor;
+        population.capacity = capacity;
+        population.accumulate = this.accumulate;
+        if (this.floor.isMaterialWorld) population.retiring = false;
         if (this.mode === "rain" && capacity) this.floor.evaporationCapacity = capacity;
         this.setGravityEnabled(gravity);
         this.sceneCamera.scrollInfluence = scrollInfluence;
@@ -2556,25 +2901,31 @@ class SettlingWeather {
     }
 
     hasMovingWeather() {
-        return this.particles.length || this.released.length || this.runoff.length ||
-            this.clickables?.hasRunoff || this.floor.grid?.active.size || this.floor.leaves?.active.size;
+        return this.hasAirborneWeather() || this.floor.driver===this && (
+            this.floor.grid.active.size || this.floor.leaves?.active.size ||
+            [...this.floor.emitters].some(weather=>weather.hasAirborneWeather()));
+    }
+
+    hasAirborneWeather() {
+        return this.particles.length || this.released.length || this.runoff.length || this.clickables?.hasRunoff;
     }
 
     retire(onDrained) {
         this.onDrained = onDrained;
-        if (this.floor.isMaterialWorld) this.floor.retiring = true;
+        if (this.floor.isMaterialWorld) this.floor.material(this.mode).retiring = true;
         // Delayed entries have not appeared yet.
         this.particles = this.particles.filter(p => p.airX !== undefined || p.rainX !== undefined);
         this.checkDrained();
     }
 
     checkDrained() {
-        if (this.onDrained && !this.hasMovingWeather() && !this.floor.volume && !this.floor.accumulationUsed) {
+        const remaining=this.floor.isMaterialWorld?this.floor.material(this.mode).deposits.length:this.floor.volume;
+        if (this.onDrained && !this.hasAirborneWeather() && !remaining) {
             this.onDrained();
         }
     }
 
-    syncOrientation(width, height) {
+    syncOrientation(width, height, rotateFloor = true) {
         const next = { width, height, angle: currentScreenAngle(this.window) };
         const previous = this.orientationFrame;
         if (!previous || !(this.motionSample || this.tiltSample)) { this.orientationFrame = next; return true; }
@@ -2609,7 +2960,7 @@ class SettlingWeather {
                 p.vx = velocity.x; p.vy = velocity.y;
             }
             this.gravity = rotation.vector(this.gravity ?? { x: 0, y: 1 });
-            this.floor.rotateFrame?.(rotation, next);
+            if (rotateFloor) this.floor.rotateFrame?.(rotation, next);
         }
         this.orientationFrame = next;
         return true;
@@ -2692,7 +3043,7 @@ class SettlingWeather {
         p.angle=p.progress*7.7;p.turn=Math.cos(p.progress*6.6);
         const reach = this.mode === "leaves" ? leafReach(p) : p.size / 2;
         const ground = this.floor.contact
-            ? this.floor.contact(x0, y0, p.airX, p.airY, reach, this.mode === "snow", p.behindNav || navDropping,previousAir)
+            ? this.floor.contact(x0, y0, p.airX, p.airY, reach, this.mode === "snow", p.behindNav || navDropping,previousAir,this.mode,g)
             : bottomContact(x0, y0, p.airX, p.airY, width, height, g, reach);
         const control = this.floor.platforms ? null : this.clickables?.hit(x0,y0,p.airX,p.airY,reach);
         let bar;
@@ -2705,12 +3056,13 @@ class SettlingWeather {
         if(bar&&(!ground||bar.t<=ground.t)){p.landingY=bar.y-nav.base;this.landOnNav(bar.x-nav.left,p);return true;}
         if (ground) {
             if (!ground.discard) {
-                if (this.floor.landAt) this.floor.landAt(ground, p);
+                if (this.floor.landAt) this.floor.landAt(ground, p,false,this.mode);
                 else this.floor.land(ground.x, p, ground.y - height);
             }
             return true;
         }
-        this.drawFalling(ctx,p,p.airX,p.airY);return false;
+        if (ctx) this.drawFalling(ctx,p,p.airX,p.airY);
+        return false;
     }
 
     particle(progress = 0) {
@@ -2786,7 +3138,7 @@ class SettlingWeather {
 
     landOnNav(x, particle) {
         if(this.accumulate===false)return true;
-        if(this.floor.isMaterialWorld){this.floor.landAt({x:this.navSurface.left+x,y:this.navSurface.base+(particle.landingY??0),owner:1},particle);return true;}
+        if(this.floor.isMaterialWorld){this.floor.landAt({x:this.navSurface.left+x,y:this.navSurface.base+(particle.landingY??0),owner:1},particle,false,this.mode);return true;}
         if (this.nav) return this.nav.land(x, particle, particle.landingY);
         this.runoff.push({ x, speed: randomBetween(150, 235) });
         return true;
@@ -2844,7 +3196,7 @@ class SettlingWeather {
             const ground = this.mode === "rain"
                 ? this.rainContact(oldX, oldY, item.x, item.y, width, height, reach)
                 : this.floor.contact
-                    ? this.floor.contact(oldX, oldY, item.x, item.y, reach, this.mode === "snow")
+                    ? this.floor.contact(oldX, oldY, item.x, item.y, reach, this.mode === "snow",false,undefined,this.mode,g)
                     : bottomContact(oldX, oldY, item.x, item.y, width, height, g, reach);
             const collision = this.floor.platforms || this.floor.leaves ? null : this.clickables?.hit(oldX, oldY, item.x, item.y, reach);
             if (collision && (!ground || collision.t <= ground.t)) {
@@ -2855,24 +3207,28 @@ class SettlingWeather {
             if (ground) {
                 if (ground.discard) continue;
                 if (this.mode === "rain") this.floor.land(ground.x, ground.y);
-                else if (this.floor.landAt) this.floor.landAt(ground, item.grain, this.mode === "snow");
+                else if (this.floor.landAt) this.floor.landAt(ground, item.grain, this.mode === "snow",this.mode);
                 else if (this.mode === "snow") this.floor.add(ground.x, item.grain, Infinity);
                 else this.floor.land(ground.x, Object.assign(item.grain, { vx: item.vx, vy: item.vy }), ground.y - height);
                 continue;
             }
-            if (this.mode === "rain") {
-                this.drawFalling(ctx, { size: 4, opacity: 0.66 }, item.x, item.y);
-            } else if (this.mode === "snow") {
-                ctx.fillStyle = "rgba(239, 247, 255, 0.8)";
-                ctx.fillRect(item.x - 1, item.y - 1, 2, 2);
-            } else {
-                const { size, angle, color } = item.grain;
-                if (item.grain.dust) { ctx.fillStyle = color; ctx.fillRect(item.x - 1, item.y - 1, 2, 2); }
-                else drawLeaf(ctx, item.x, item.y, size, angle, item.grain.turn, color, item.grain.opacity, item.grain.flatten, item.grain.curled);
-            }
+            if (ctx) this.paintReleased(ctx,item);
             falling.push(item);
         }
         this.released = falling;
+    }
+
+    paintReleased(ctx,item) {
+        if (this.mode === "rain") {
+            this.drawFalling(ctx, { size: 4, opacity: 0.66 }, item.x, item.y);
+        } else if (this.mode === "snow") {
+            ctx.fillStyle = "rgba(239, 247, 255, 0.8)";
+            ctx.fillRect(item.x - 1, item.y - 1, 2, 2);
+        } else {
+            const { size, angle, color } = item.grain;
+            if (item.grain.dust) { ctx.fillStyle = color; ctx.fillRect(item.x - 1, item.y - 1, 2, 2); }
+            else drawLeaf(ctx, item.x, item.y, size, angle, item.grain.turn, color, item.grain.opacity, item.grain.flatten, item.grain.curled);
+        }
     }
 
     drawFalling(ctx, particle, x, y) {
@@ -2895,7 +3251,100 @@ class SettlingWeather {
         }
     }
 
+    populateParticles() {
+        while (!this.onDrained && this.particles.length < this.effect.count) {
+            const p=this.particle(), durations=this.effect.seconds??[1,1];
+            p.startDelay=(this.particles.length+randomBetween(.25,.75))*(durations[0]+durations[1])/2/this.effect.count;
+            this.particles.push(p);
+        }
+    }
+
+    advanceMaterialAir(emitters,seconds,width,height,cameras) {
+        const airborne=[];
+        for (const weather of emitters) {
+            weather.populateParticles();
+            const g=weather.gravity, camera=cameras.get(weather);
+            for (const [index,particle] of weather.particles.entries()) {
+                if ((particle.startDelay??0)>0) {
+                    particle.startDelay=Math.max(0,particle.startDelay-seconds);
+                    continue;
+                }
+                if (!seconds&&!camera?.x&&!camera?.y&&!this.floor.platforms.motions.size&&particle.airX!==undefined) continue;
+                const depth=(particle.airX??particle.start*width)*g.x+(particle.airY??particle.progress*height)*g.y;
+                airborne.push({weather,particle,index,depth,camera});
+            }
+        }
+        airborne.sort((a,b)=>b.depth-a.depth);
+        for (const {weather,particle,index,camera} of airborne) {
+            if (weather.renderSolidParticle(null,particle,seconds,width,height,camera??{x:0,y:0},this.navSurface,false)) {
+                weather.particles[index]=weather.onDrained?null:weather.particle();
+            }
+        }
+        for (const weather of emitters) {
+            if (weather.onDrained) weather.particles=weather.particles.filter(Boolean);
+            weather.drawReleased(null,width,height,seconds);
+        }
+    }
+
+    renderMaterial(area,scale,seconds,decaySeconds) {
+        const floor=this.floor, {width,height}=area;
+        const emitters=[...floor.emitters].filter(weather=>weather===this||weather.syncOrientation(width,height,false));
+        const viewport=`${width}:${height}:${this.window.devicePixelRatio||1}`;
+        floor.resize(width,height);
+        if (floor.viewport!==viewport) {
+            floor.viewport=viewport;
+            floor.reflow();
+            this.clickables?.reflow();
+        }
+        const cameras=new Map();
+        for (const weather of emitters) {
+            const camera=weather.sceneCamera.sample();
+            cameras.set(weather,camera);
+            if (camera.x||camera.y) {
+                this.clickables?.invalidate();
+                for (const item of weather.released) { item.x+=camera.x; item.y+=camera.y; }
+            }
+        }
+        const elapsed=Math.min(seconds,solidCatchUpLimit);
+        floor.stepRemainder=(floor.stepRemainder??0)+elapsed;
+        const steps=Math.floor((floor.stepRemainder+1e-8)/solidTimeStep);
+        floor.stepRemainder=Math.max(0,floor.stepRemainder-steps*solidTimeStep);
+        // Normal decay follows simulated time. Retiring banks still age during
+        // long presentation pauses, without integrating a large falling step.
+        floor.decay(Math.max(0,decaySeconds-elapsed));
+        const start=floor.grid.clock(), iterations=Math.max(1,steps);
+        const deadline=start+1.2*iterations, bodyDeadline=start+4*iterations;
+        for (let i=0;i<iterations;i++) {
+            const dt=steps?solidTimeStep:0;
+            for (const weather of emitters) weather.updateGravity(dt);
+            floor.setGravity(this.gravity);
+            if (!i) {
+                const changed=this.clickables?.refresh(area);
+                if (changed||floor.obstacleManager!==this.clickables) {
+                    this.updateNav(area);
+                    floor.updateSurfaces(this.clickables,this.navSurface);
+                } else floor.platforms.clearMotion();
+            }
+            this.advanceMaterialAir(emitters,dt,width,height,cameras);
+            cameras.clear();
+            floor.platforms.clearMotion();
+            this.bankBudget={remaining:900,bodies:96,deadline,bodyDeadline};
+            if (dt) floor.step(dt,this.bankBudget);
+        }
+
+        const ctx=this.ctx;
+        ctx.setTransform(scale,0,0,scale,0,0);
+        ctx.clearRect(0,0,width,height);
+        for (const weather of emitters) {
+            for (const p of weather.particles) if (p.airX!==undefined) weather.drawFalling(ctx,p,p.airX,p.airY);
+            for (const item of weather.released) weather.paintReleased(ctx,item);
+        }
+        this.drawSettled(ctx,width,height,this.navSurface);
+        for (const weather of floor.emitters) weather.checkDrained();
+    }
+
     render(seconds, decaySeconds = seconds) {
+        if (this.floor.driver&&this.floor.driver!==this) return;
         const area = this.canvas.getBoundingClientRect();
         const { width, height } = area;
         if (!width || !height) return;
@@ -2906,6 +3355,10 @@ class SettlingWeather {
         if (this.canvas.width !== pixelWidth || this.canvas.height !== pixelHeight) {
             this.canvas.width = pixelWidth;
             this.canvas.height = pixelHeight;
+        }
+        if (this.floor.isMaterialWorld) {
+            this.renderMaterial(area,scale,seconds,decaySeconds);
+            return;
         }
         const camera = this.sceneCamera?.sample() ?? { x: 0, y: 0 };
         if ((camera.x || camera.y) && this.clickables) this.clickables.invalidate();
@@ -2934,13 +3387,7 @@ class SettlingWeather {
         const nav = this.navSurface;
         if (this.floor.platforms&&!supportsChanged) this.floor.platforms.clearMotion();
         else this.floor.updateSurfaces?.(this.clickables,nav,seconds);
-        while (!this.onDrained && this.particles.length < this.effect.count){
-            const p=this.particle(),seconds=this.effect.seconds??[1,1];
-            // Fresh weather enters gradually from the upstream edge; no
-            // randomized progress prepopulates the middle of the viewport.
-            p.startDelay=(this.particles.length+randomBetween(.25,.75))*(seconds[0]+seconds[1])/2/this.effect.count;
-            this.particles.push(p);
-        }
+        this.populateParticles();
 
         const ctx = this.ctx;
         ctx.setTransform(scale, 0, 0, scale, 0, 0);
@@ -2960,6 +3407,12 @@ class SettlingWeather {
         if (this.mode === "rain") this.floor.flow(this.onDrained && !this.hasMovingWeather() ? 0 : seconds, this.gravity);
         else { this.floor.step?.(seconds,this.bankBudget,decaySeconds); this.nav?.step?.(seconds,this.bankBudget); }
 
+        this.drawSettled(ctx,width,height,nav);
+        this.clickables?.draw(ctx, seconds, this.bankBudget);
+        this.checkDrained();
+    }
+
+    drawSettled(ctx,width,height,nav) {
         // The floor pile can rise behind the bar. Keep the controls readable
         // while drawing material on the bar's top lip in front of it.
         if (nav) {
@@ -2977,11 +3430,10 @@ class SettlingWeather {
             ctx.restore();
             this.nav?.draw(ctx, nav.left, nav.base);
         }
-        this.clickables?.draw(ctx, seconds, this.bankBudget);
-        this.checkDrained();
     }
 
     wipe(clientX, clientY, radius) {
+        if (this.floor.driver&&this.floor.driver!==this) return;
         const { left, top, bottom } = this.canvas.getBoundingClientRect();
         this.floor.wipe(clientX - left, clientY - bottom, radius);
         this.clickables?.wipe(clientX - left, clientY - top, radius);
@@ -2994,6 +3446,7 @@ class SettlingWeather {
         this.motion.removeEventListener("change", this.syncMotion);
         this.clickables?.stop();
         this.setGravityEnabled(false);
+        this.floor.emitters?.delete(this);
     }
 }
 
@@ -4268,6 +4721,7 @@ module.exports = class SeasonalAmbience extends Plugin {
         if (!scene && this.mode !== "off") scene = this.createScene(doc);
         this.activeScene = scene;
         this.overlay = scene?.overlay;
+        this.updateMaterialDriver(scene?.weather);
         if (old && old !== scene) this.retireScene(old, doc.defaultView);
         if (!scene) {
             this.weather = undefined;
@@ -4299,7 +4753,10 @@ module.exports = class SeasonalAmbience extends Plugin {
         overlay.setAttribute("aria-hidden", "true");
         const accumulation = this.accumulation?.[mode], profile = this.weatherProfiles?.[mode];
         const scene = { mode, overlay };
-        if (effect.settles) scene.weather = new SettlingWeather(overlay, mode, effect, this.app.workspace, accumulation, profile);
+        if (effect.settles) {
+            const materialWorld=mode==="rain"?undefined:(this.materialWorld??=new MaterialWorld(mode));
+            scene.weather = new SettlingWeather(overlay,mode,effect,this.app.workspace,accumulation,profile,materialWorld);
+        }
         this.scenes.set(mode, scene);
 
         if (!doc.body.classList.contains("is-mobile")) {
@@ -4317,6 +4774,28 @@ module.exports = class SeasonalAmbience extends Plugin {
         }
         doc.body.appendChild(overlay);
         return scene;
+    }
+
+    updateMaterialDriver(preferred) {
+        const world=this.materialWorld;
+        if (!world) return;
+        const {emitters,driver:previous}=world;
+        if (!emitters.size) {
+            this.materialWorld=null;
+            return;
+        }
+        const driver=emitters.has(preferred)?preferred:emitters.has(previous)?previous:emitters.values().next().value;
+        world.driver=driver;
+        world.setMode(driver.mode);
+        if (previous!==driver) {
+            const time=previous?.lastTime;
+            driver.orientationFrame=previous?.orientationFrame??driver.orientationFrame;
+            if (emitters.has(previous)) previous.syncMotion();
+            driver.syncMotion();
+            driver.lastTime=time;
+            driver.clickables.invalidate();
+        }
+        for (const weather of emitters) weather.canvas.style.visibility=weather===driver?"":"hidden";
     }
 
     retireScene(scene, win) {
@@ -4353,6 +4832,7 @@ module.exports = class SeasonalAmbience extends Plugin {
         scene.weather?.stop();
         scene.overlay.remove();
         this.scenes.delete(scene.mode);
+        this.updateMaterialDriver(this.activeScene?.weather);
         if (!this.scenes.size) {
             this.titlebarResize?.disconnect();
             this.titlebarResize = null;

@@ -37,7 +37,8 @@ function element() {
 doc.body = element();
 const env = { window:win, require:() => ({ Plugin:class {}, PluginSettingTab:class {} }), module:{} };
 vm.createContext(env);
-vm.runInContext(fs.readFileSync("main.js", "utf8") + ";this.dandelionStage = dandelionStage;", env);
+vm.runInContext(fs.readFileSync("main.js", "utf8") +
+    ";Object.assign(this,{dandelionStage,SettlingWeather,effects});", env);
 const plugin = new env.module.exports();
 const workspace = { containerEl:doc.body, on:() => 1, offref() {}, getMostRecentLeaf:() => null };
 Object.assign(plugin, {
@@ -67,6 +68,9 @@ assert.equal(snow.sceneCamera.scrollInfluence, false);
 
 setMode("leaves");
 const autumn = plugin.weather;
+assert.equal(autumn.floor,snow.floor,"winter and autumn use the same world");
+assert.equal(autumn.floor.driver,autumn,"the incoming solid scene drives the shared grid");
+assert.equal(snow.frame,undefined,"the outgoing emitter has no second simulation clock");
 autumn.render(0);
 const leaf = { size:16, color:"#ce702e" };
 autumn.floor.landAt({ boundary:true, x:200, y:476 }, leaf);
@@ -78,13 +82,63 @@ assert.deepEqual(Array.from(snow.particles), [snowflake], "only visible falling 
 snow.render(1 / 60);
 assert.deepEqual(Array.from(snow.particles), [snowflake], "retiring snow does not spawn replacements");
 assert.equal(snowOverlay.removed, undefined);
+
+const sharedFloor = autumn.floor;
+const bottomRow = sharedFloor.grid.rows-1;
+for (const [column,kind] of [[100,"snow"],[140,"mulch"]]) {
+    for (let x = column-1; x <= column+1; x++) sharedFloor.grid.add((x+.5)*3,478.5,{kind,color:"#ce702e"});
+}
+const liveLeaf = autumn.particles[0];
+Object.assign(liveLeaf,{startDelay:0,airX:301.5,airY:475,size:8,drift:0,color:"#ce702e"});
+Object.assign(snowflake,{airX:421.5,airY:475,size:4,drift:0});
+const beforeSharedStep = sharedFloor.grid.time;
+autumn.render(1 / 60);
+assert.equal(sharedFloor.grid.time-beforeSharedStep,1 / 60,"one step advances both emitters");
+assert.equal(sharedFloor.grid.grainAt(100,bottomRow-1).kind,"mulch","the incoming emitter lands mulch on snow");
+assert.equal(sharedFloor.grid.grainAt(140,bottomRow-1).kind,"snow","outgoing snow still lands on mulch");
+
 setMode("snow");
-assert(autumn.floor.grid.particles.size>0, "switched-away mulch stays in its original pile");
+assert(autumn.floor.material("leaves").deposits.length>0, "switched-away mulch stays in the shared pile");
 assert.equal(plugin.weather, snow, "returning before the old scene drains reuses its particles");
 assert.equal(snow.onDrained, null);
+
+setMode("leaves");
 setMode("rain");
+const retiringDivider = {};
+const surfaces = base => new Map([[retiringDivider, [{left:12,width:270,base,height:1,ledgeOnly:true}]]]);
+const autumnGeometry=autumn.clickables;
+autumnGeometry.records=surfaces(120);
+autumnGeometry.revision++;
+autumn.floor.updateSurfaces(autumnGeometry,null);
+const oldMulch=autumn.floor.grid.add(61.5,118.5,{color:"#ce702e"});
+autumn.floor.platforms.catchOnDivider(oldMulch,autumn.floor.idFor(retiringDivider,0));
+assert(oldMulch.deposit);
+autumn.particles=[];
+snow.particles=[];
+autumn.floor.grid.active.clear();
+assert(!autumn.hasMovingWeather());
+autumn.lastTime=now;
+autumnGeometry.dirty=false;
+const oldRefresh=autumnGeometry.refresh;
+const oldDecay=autumn.floor.decay;
+autumn.floor.decay=()=>{};
+autumnGeometry.refresh=()=>{
+    autumnGeometry.records=surfaces(150);
+    autumnGeometry.revision++;
+    autumnGeometry.dirty=false;
+    return true;
+};
+const queuedFrame=autumn.frame;
+frames.delete(queuedFrame);
+autumnGeometry.invalidate();
+autumn.tick(now+100);
+assert(!oldMulch.deposit&&autumn.floor.grid.active.has(oldMulch.id),
+    "scrolling wakes a retiring pile before its idle decay tick");
+assert.equal(oldMulch.y,39,"a newly released grain starts falling from its previous row");
+autumnGeometry.refresh=oldRefresh;
+autumn.floor.decay=oldDecay;
 snow.particles.length = 0;
-for (let i = 0; i < 300 && !snowOverlay.removed; i++) { now += 1000; snow.render(0, 1); }
+for (let i = 0; i < 300 && !snowOverlay.removed; i++) { now += 1000; autumn.floor.driver.render(0, 1); }
 assert.equal(snowOverlay.removed, true, "an expired scene stops and drops its overlay");
 
 const rain = plugin.weather;
@@ -353,4 +407,32 @@ assert.equal(groundOnlyScene.overlay.removed, true);
 plugin.onunload();
 assert.equal(frames.size, 0);
 assert.equal(intervals.size, 0);
+
+function solidStateAtRate(rate) {
+    const {SettlingWeather,effects}=env;
+    const solid=new SettlingWeather(element(),"snow",{...effects.snow,count:1},workspace,"some",{gravity:false});
+    solid.frameRate=rate;
+    solid.floor.decay=()=>{};
+    solid.floor.grid.clock=()=>0;
+    const flake={airX:300,airY:25,startDelay:0,duration:12,drift:0,progress:0,size:4,opacity:.6};
+    solid.particles.push(flake);
+    const begin=now;
+    const render = i => {
+        now=begin+i*1000/60;
+        const frame=solid.frame, callback=frames.get(frame);
+        frames.delete(frame);
+        callback(now);
+    };
+    render(0);
+    const grain=solid.floor.grid.add(100,60);
+    grain.fallSpeed=0;
+    for (let i=1;i<=8;i++) render(i);
+    const state={flakeY:flake.airY, grainY:grain.y, grainPhase:grain.phaseY};
+    solid.stop();
+    return state;
+}
+const standard=solidStateAtRate(60);
+assert.deepEqual(solidStateAtRate(30),standard,"30 FPS preserves the 60 FPS solid trajectories");
+assert.deepEqual(solidStateAtRate(15),standard,"15 FPS preserves the 60 FPS solid trajectories");
+assert.equal(frames.size,0);
 console.log("Live accumulation, flowering ground cover, dandelion lifecycle and regrowth, independent Summer toggles, outgoing effects, scene reuse and cleanup passed");
