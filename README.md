@@ -4,6 +4,8 @@ A little weather for your notes and canvases. Watch rain run off a link, snow se
 
 ![Four screenshots of Seasonal Ambience in a 2×2 grid. Spring rain and summer flowers above, autumn leaves and winter snow below.](assets/four-seasons.png)
 
+![Snow falls across a note and settles on a divider.](assets/winter-preview.gif)
+
 ## Let the seasons turn
 
 **Automatic** is on when you first install. Spring rain arrives March 1, summer sunshine June 1, autumn leaves September 1, and winter snow December 1. The change happens at local midnight on the Northern Hemisphere meteorological calendar.
