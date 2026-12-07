@@ -1,7 +1,8 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');const records=[];
-class Setting{constructor(){this.record={};records.push(this.record);this.controlEl={
- ownerDocument:{createElement:tag=>({tag})},appendChild:link=>{this.record.link=link;}
-};}setName(name){this.record.name=name;return this;}setDesc(){return this;}addDropdown(fn){const record=this.record;const dropdown={options:{},addOption(k,v){this.options[k]=v;return this;},setValue(value){this.value=value;return this;},setDisabled(){return this;},onChange(handler){this.handler=handler;return this;}};record.dropdown=dropdown;fn(dropdown);return this;}
+const document={createDocumentFragment(){return {append(){}};},createElement(tag){return {tag,ownerDocument:document,children:[],
+ appendChild(child){this.children.push(child);},replaceChildren(){this.children.length=0;}
+};}};
+class Setting{constructor(parent){this.record={parent};records.push(this.record);}setName(name){this.record.name=name;return this;}setDesc(){return this;}addDropdown(fn){const record=this.record;const dropdown={options:{},addOption(k,v){this.options[k]=v;return this;},setValue(value){this.value=value;return this;},setDisabled(){return this;},onChange(handler){this.handler=handler;return this;}};record.dropdown=dropdown;fn(dropdown);return this;}
  addToggle(fn){
   const toggle={
    setValue(value){this.value=value;return this;},
@@ -30,7 +31,7 @@ const filmValues=[];for(const scale of [.5,1,5]){const film=Object.assign(Object
  assert(!('summerLocation' in saved));assert(!('summerLighting' in saved));
  assert.equal(plugin.summerSunshine,true);assert.equal(plugin.summerPollen,true);
  assert.equal(plugin.accumulation.snow,'none');assert.equal(plugin.accumulation.leaves,'some');assert.equal(plugin.accumulation.rain,'little');assert.equal(plugin.accumulation.pollen,'lot');assert.equal(plugin.accumulation.summer,'some');
- plugin.renderEffect=()=>{rendered++;};const tab=new AmbienceSettings(plugin.app,plugin);tab.containerEl={replaceChildren(){}};tab.display();
+ plugin.renderEffect=()=>{rendered++;};const tab=new AmbienceSettings(plugin.app,plugin);tab.containerEl=document.createElement("div");tab.display();
  const control=records.find(r=>r.name==='pollen accumulation').dropdown;assert.equal(Object.keys(control.options).join(','),'none,little,some,lot');assert.equal(control.value,'lot');await control.handler('little');assert.equal(saved.accumulation.pollen,'little');assert.equal(saved.accumulation.snow,'none');assert.equal(rendered,1);
  const display = () => {
   records.length = 0;
@@ -38,11 +39,20 @@ const filmValues=[];for(const scale of [.5,1,5]){const film=Object.assign(Object
   return Object.fromEntries(records.map(record => [record.name, record]));
  };
  let controls = display();
- assert.equal(controls.effect.dropdown.options.pollen, undefined);
- assert.equal(controls.effect.dropdown.options.rain, "spring");
- assert.deepEqual({...controls["support seasonal ambience"].link},{
-  tag:"a",className:"seasonal-ambience-kofi",href:"https://ko-fi.com/Q5B526RC8J",
-  target:"_blank",rel:"noopener noreferrer",textContent:"Support me on Ko-fi"
+ assert.equal(controls.season.dropdown.options.pollen, undefined);
+ assert.equal(controls.season.dropdown.options.rain, "spring");
+ const [header, global, profile] = tab.containerEl.children;
+ assert.equal(header.tag,"header");
+ assert.equal(header.children[0].href,"https://ko-fi.com/Q5B526RC8J");
+ assert.equal(header.children[0].textContent,"support me on ko-fi!");
+ assert.equal(global.children[0].textContent,"global settings");
+ assert.equal(profile.children[0].textContent,"summer profile");
+ assert.equal(controls.season.parent,global);
+ assert.equal(controls["frame rate"].parent,global);
+ assert.equal(controls.sunshine.parent,profile);
+ assert.equal(controls["pollen accumulation"].parent,profile);
+ assert.deepEqual(controls["ground cover accumulation"].dropdown.options,{
+  none:"none",little:"a little",some:"some",lot:"a lot"
  });
  const rate = controls["frame rate"].dropdown;
  assert.deepEqual(rate.options, { 15: "retro", 30: "efficient", 60: "standard" });
@@ -64,26 +74,27 @@ const filmValues=[];for(const scale of [.5,1,5]){const film=Object.assign(Object
  assert.equal(controls.gravity, undefined);
  assert.equal(controls["scroll-influenced weather"].toggle.value, true);
  await controls["scroll-influenced weather"].toggle.handler(false);
- await controls.effect.dropdown.handler("snow");
+ await controls.season.dropdown.handler("snow");
  controls = display();
  assert.equal(controls["motion status"], undefined);
  assert.equal(controls.gravity.toggle.value, true);
+ assert.equal(controls.gravity.parent.children[0].textContent,"winter profile");
  assert.equal(controls["scroll-influenced weather"].toggle.value, true);
  await Promise.all([
   controls.gravity.toggle.handler(false),
   controls["scroll-influenced weather"].toggle.handler(false)
  ]);
- await controls.effect.dropdown.handler("rain");
+ await controls.season.dropdown.handler("rain");
  controls = display();
  assert.equal(controls.gravity.toggle.value, true);
  assert.equal(controls["scroll-influenced weather"].toggle.value, true);
  plugin.loadData = async () => saved;
  await plugin.onload();
- await controls.effect.dropdown.handler("snow");
+ await controls.season.dropdown.handler("snow");
  controls = display();
  assert.equal(controls.gravity.toggle.value, false);
  assert.equal(controls["scroll-influenced weather"].toggle.value, false);
- await controls.effect.dropdown.handler("summer");
+ await controls.season.dropdown.handler("summer");
  controls = display();
  assert.equal(controls["scroll-influenced weather"].toggle.value, false);
  assert.equal(controls.sunshine.toggle.value, false);

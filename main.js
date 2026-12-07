@@ -4006,9 +4006,28 @@ class AmbienceSettings extends PluginSettingTab {
 
     display() {
         this.containerEl.replaceChildren();
-        new Setting(this.containerEl)
-            .setName("effect")
-            .setDesc("tap to clear nearby accumulation. drag a finger to wipe the pollen film.")
+        const doc = this.containerEl.ownerDocument;
+        const header = doc.createElement("header");
+        header.className = "seasonal-ambience-settings-header";
+        const link = doc.createElement("a");
+        link.className = "seasonal-ambience-kofi";
+        link.href = "https://ko-fi.com/Q5B526RC8J";
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "support me on ko-fi!";
+        header.appendChild(link);
+        this.containerEl.appendChild(header);
+
+        const global = this.addSection("global settings");
+        const seasonDescription = doc.createDocumentFragment();
+        seasonDescription.append(
+            "automatic activates the current season’s saved profile.",
+            doc.createElement("br"),
+            "choose a season to keep it active year-round."
+        );
+        new Setting(global)
+            .setName("season")
+            .setDesc(seasonDescription)
             .addDropdown(dropdown => {
                 dropdown.addOption("auto", "automatic");
                 dropdown.addOption("off", "off");
@@ -4024,16 +4043,16 @@ class AmbienceSettings extends PluginSettingTab {
                         this.display();
                     } catch {
                         dropdown.setValue(this.plugin.seasonPreference ?? this.plugin.mode);
-                        new Notice("seasonal ambience could not save the effect.");
+                        new Notice("seasonal ambience could not save the season.");
                     } finally {
                         dropdown.setDisabled(false);
                     }
                 });
             });
 
-        new Setting(this.containerEl)
+        new Setting(global)
             .setName("frame rate")
-            .setDesc("limit how often rain, snow, leaves, airborne pollen, and summer plants update.")
+            .setDesc("applies to animations in every season.")
             .addDropdown(dropdown => {
                 for (const [rate, label] of frameRatePresets) dropdown.addOption(String(rate), label);
                 dropdown.setValue(String(this.plugin.frameRate)).onChange(async value => {
@@ -4050,36 +4069,41 @@ class AmbienceSettings extends PluginSettingTab {
             });
 
         const mode = this.plugin.mode;
-        if (effects[mode]?.settles) {
-            this.addAccumulation(mode, "accumulation", mode === "rain"
+        const effect = effects[mode];
+        if (!effect) return;
+        const profile = this.addSection(`${effect.label} profile`);
+        if (effect.settles) {
+            this.addAccumulation(profile, mode, "accumulation", mode === "rain"
                 ? "choose how much material can build up for this effect."
-                : "choose the target average for settled particles. buildup fluctuates around it.");
-            this.addWeatherToggle(mode, "gravity", "gravity", "let device tilt change the direction of gravity.");
-            this.addWeatherToggle(mode, "scrollInfluence", "scroll-influenced weather", "let scrolling a note move the weather.");
+                : "choose how many particles accumulate.");
+            this.addWeatherToggle(profile, mode, "gravity", "gravity", "let device tilt change the direction of gravity.");
+            this.addWeatherToggle(profile, mode, "scrollInfluence", "scroll-influenced weather", "let scrolling affect weather effects.");
         }
         if (mode === "summer") {
-            this.addSummerToggle("summerSunshine", "sunshine");
-            this.addSummerToggle("summerPollen", "pollen");
-            this.addAccumulation("summer", "ground cover accumulation", "choose how much grass, micro clover, and dandelions grow along the bottom.");
+            this.addAccumulation(profile, "summer", "ground cover accumulation", "choose how much grass, micro clover, and dandelions grow along the bottom.");
             if (this.plugin.summerPollen) {
-                this.addAccumulation("pollen", "pollen accumulation", "choose how much pollen film can build up.");
-                this.addWeatherToggle("pollen", "scrollInfluence", "scroll-influenced weather", "let scrolling a note move the pollen.");
+                this.addAccumulation(profile, "pollen", "pollen accumulation", "choose how much pollen film can build up.");
+                this.addWeatherToggle(profile, "pollen", "scrollInfluence", "scroll-influenced weather", "let scrolling a note move the pollen.");
             }
+            this.addSummerToggle(profile, "summerSunshine", "sunshine");
+            this.addSummerToggle(profile, "summerPollen", "pollen");
         }
-        const support = new Setting(this.containerEl).setName("support seasonal ambience");
-        const link = support.controlEl.ownerDocument.createElement("a");
-        link.className = "seasonal-ambience-kofi";
-        link.href = "https://ko-fi.com/Q5B526RC8J";
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = "Support me on Ko-fi";
-        support.controlEl.appendChild(link);
     }
 
-    addAccumulation(mode, name, description) {
-        new Setting(this.containerEl).setName(name).setDesc(description).addDropdown(dropdown => {
-            dropdown.addOption("none", "none").addOption("little", "a little (500)")
-                .addOption("some", "some (1,000)").addOption("lot", "a lot (5,000)")
+    addSection(title) {
+        const doc = this.containerEl.ownerDocument;
+        const section = doc.createElement("section");
+        const heading = doc.createElement("h3");
+        heading.textContent = title;
+        section.appendChild(heading);
+        this.containerEl.appendChild(section);
+        return section;
+    }
+
+    addAccumulation(profile, mode, name, description) {
+        new Setting(profile).setName(name).setDesc(description).addDropdown(dropdown => {
+            dropdown.addOption("none", "none").addOption("little", "a little")
+                .addOption("some", "some").addOption("lot", "a lot")
                 .setValue(accumulationLevel(this.plugin.accumulation[mode])).onChange(async level => {
                     dropdown.setDisabled(true);
                     try {
@@ -4097,8 +4121,8 @@ class AmbienceSettings extends PluginSettingTab {
         });
     }
 
-    addSummerToggle(key, name) {
-        new Setting(this.containerEl).setName(name).addToggle(toggle =>
+    addSummerToggle(profile, key, name) {
+        new Setting(profile).setName(name).addToggle(toggle =>
             toggle.setValue(this.plugin[key]).onChange(async enabled => {
                 toggle.setDisabled(true);
                 try {
@@ -4116,8 +4140,8 @@ class AmbienceSettings extends PluginSettingTab {
             }));
     }
 
-    addWeatherToggle(mode, key, name, description) {
-        new Setting(this.containerEl).setName(name).setDesc(description)
+    addWeatherToggle(profile, mode, key, name, description) {
+        new Setting(profile).setName(name).setDesc(description)
             .addToggle(toggle => toggle.setValue(this.plugin.weatherProfiles[mode][key]).onChange(async enabled => {
                 toggle.setDisabled(true);
                 try {
