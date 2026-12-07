@@ -1,0 +1,9 @@
+{
+  "id": "seasonal-ambience",
+  "name": "seasonal ambience",
+  "version": "1.40.6",
+  "minAppVersion": "1.0.0",
+  "description": "add rain, snow, autumn leaves, spring pollen, and sunny or moonlit clear skies to obsidian.",
+  "author": "Seasonal Ambience contributors",
+  "isDesktopOnly": false
+}
