@@ -154,3 +154,25 @@
 .seasonal-ambience--pollen .seasonal-ambience-pollen-film {
     z-index: 2;
 }
+
+.setting-item .seasonal-ambience-kofi {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--input-height, 32px);
+    padding: 0 var(--size-4-3, 12px);
+    border-radius: var(--button-radius, 6px);
+    background: #f5d973;
+    color: #29230e;
+    font-weight: var(--font-semibold, 600);
+    text-decoration: none;
+}
+
+.setting-item .seasonal-ambience-kofi:hover {
+    color: #29230e;
+    text-decoration: underline;
+}
+
+.setting-item .seasonal-ambience-kofi:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 2px;
+}

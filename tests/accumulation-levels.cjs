@@ -1,5 +1,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');const records=[];
-class Setting{constructor(){this.record={};records.push(this.record);}setName(name){this.record.name=name;return this;}setDesc(){return this;}addDropdown(fn){const record=this.record;const dropdown={options:{},addOption(k,v){this.options[k]=v;return this;},setValue(value){this.value=value;return this;},setDisabled(){return this;},onChange(handler){this.handler=handler;return this;}};record.dropdown=dropdown;fn(dropdown);return this;}
+class Setting{constructor(){this.record={};records.push(this.record);this.controlEl={
+ ownerDocument:{createElement:tag=>({tag})},appendChild:link=>{this.record.link=link;}
+};}setName(name){this.record.name=name;return this;}setDesc(){return this;}addDropdown(fn){const record=this.record;const dropdown={options:{},addOption(k,v){this.options[k]=v;return this;},setValue(value){this.value=value;return this;},setDisabled(){return this;},onChange(handler){this.handler=handler;return this;}};record.dropdown=dropdown;fn(dropdown);return this;}
  addToggle(fn){
   const toggle={
    setValue(value){this.value=value;return this;},
@@ -38,6 +40,10 @@ const filmValues=[];for(const scale of [.5,1,5]){const film=Object.assign(Object
  let controls = display();
  assert.equal(controls.effect.dropdown.options.pollen, undefined);
  assert.equal(controls.effect.dropdown.options.rain, "spring");
+ assert.deepEqual({...controls["support seasonal ambience"].link},{
+  tag:"a",className:"seasonal-ambience-kofi",href:"https://ko-fi.com/Q5B526RC8J",
+  target:"_blank",rel:"noopener noreferrer",textContent:"Support me on Ko-fi"
+ });
  const rate = controls["frame rate"].dropdown;
  assert.deepEqual(rate.options, { 15: "retro", 30: "efficient", 60: "standard" });
  assert.equal(rate.value, "60");

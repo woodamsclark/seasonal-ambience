@@ -4066,6 +4066,14 @@ class AmbienceSettings extends PluginSettingTab {
                 this.addWeatherToggle("pollen", "scrollInfluence", "scroll-influenced weather", "let scrolling a note move the pollen.");
             }
         }
+        const support = new Setting(this.containerEl).setName("support seasonal ambience");
+        const link = support.controlEl.ownerDocument.createElement("a");
+        link.className = "seasonal-ambience-kofi";
+        link.href = "https://ko-fi.com/Q5B526RC8J";
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "Support me on Ko-fi";
+        support.controlEl.appendChild(link);
     }
 
     addAccumulation(mode, name, description) {
