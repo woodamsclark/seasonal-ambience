@@ -113,8 +113,7 @@
     left: calc(50% + var(--ray-offset));
     width: var(--ray-width);
     height: 97vh;
-    background: linear-gradient(90deg, transparent, var(--summer-ray) 19% 81%, transparent);
-    mask-image: linear-gradient(to bottom, #000 3%, rgb(0 0 0 / 65%) 38%, transparent 99%);
+    background: radial-gradient(ellipse 60% 100% at 50% 0%, var(--summer-ray) 12%, transparent 100%);
     transform-origin: center top;
     animation: seasonal-ambience-sunbeams var(--summer-cycle) ease-in-out -18s infinite;
 }

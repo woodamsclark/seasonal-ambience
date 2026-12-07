@@ -1,16 +1,17 @@
 # Seasonal Ambience
 
-Seasonal Ambience adds weather and seasonal effects to Obsidian notes and Canvas. On first run, it chooses the season from your device’s local date. **Automatic** switches at local midnight on March 1 (spring), June 1 (summer), September 1 (autumn), and December 1 (winter), following the Northern Hemisphere meteorological calendar. In **Settings → seasonal ambience**, choose a season to keep it year-round, or select **off**.
+A little weather for your notes and canvases. Watch rain run off a link, snow settle on a divider, or dandelions go to seed at the bottom of the page. Works on desktop and mobile.
 
-- Set how much material can accumulate for each effect. Tap to clear nearby buildup, or drag a finger to wipe the pollen film.
-- Choose **retro** (15 fps), **efficient** (30 fps), or **standard** (60 fps) under **frame rate**.
-- On devices that provide motion data, rain, snow, and leaves can follow the direction you tilt.
-- Summer stays in daylight. Toggle sunshine and pollen independently, and set how much grass, flowering micro clover, and dandelions grow along the bottom. Dandelions sprout, bloom, release their seeds, and grow again.
+![Four screenshots of Seasonal Ambience in a 2×2 grid. Spring rain and summer flowers above, autumn leaves and winter snow below.](assets/four-seasons.png)
 
-## Manual installation
+## Let the seasons turn
 
-Extract the `seasonal-ambience` folder from the release ZIP into your vault’s `.obsidian/plugins/` folder. Reload Obsidian and enable **seasonal ambience** under **Community plugins**.
+**Automatic** is on when you first install. Spring rain arrives March 1, summer sunshine June 1, autumn leaves September 1, and winter snow December 1. The change happens at local midnight on the Northern Hemisphere meteorological calendar.
 
-## Development
+Fond of a particular season? Keep it year-round under **Settings → seasonal ambience**, or choose **off**. You can make the weather lighter or let it pile up. Tap to clear a little buildup, or drag a finger through the summer pollen. On devices with motion support, tilt to see where the weather goes.
 
-Run the test suite with `node tests/run.cjs`.
+## Bring it into your vault
+
+For a manual install, unzip the release into your vault’s `.obsidian/plugins/` folder. Reload Obsidian, then enable **seasonal ambience** under **Community plugins**.
+
+For developers, run the tests with `node tests/run.cjs`.
