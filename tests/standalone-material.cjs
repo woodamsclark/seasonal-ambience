@@ -1,0 +1,86 @@
+const assert=require("node:assert/strict");
+const {MaterialSimulation,MaterialActiveSet,createWeatherParticle,advanceRainFlight}=require("../engine/simulation.cjs");
+const {MaterialRenderer}=require("../engine/renderer.cjs");
+const {drawing}=require("./grid-helpers.cjs");
+
+const queue=new MaterialActiveSet(x=>({x:0,y:x}));
+queue.add(1);queue.add(2);
+queue.begin();
+assert.equal(queue.take(),2);
+queue.add(2);
+queue.add(3);
+queue.reorder({x:0,y:1});
+assert.equal(queue.eligible,1);
+assert.equal(queue.take(),1,"fresh wakes and tilt cannot postpone the previous cohort");
+assert.equal(queue.take(),undefined);
+queue.begin();
+assert.equal(queue.take(),3);
+assert.equal(queue.take(),2);
+assert.equal(queue.take(),undefined);
+assert.equal(queue.eligible,0);
+
+const e=new MaterialSimulation({changeCapacity:8,random:()=>.5});
+const env=base=>({width:150,height:210,platforms:[{id:2,left:15,width:120,base,height:1,ledgeOnly:true}]});
+e.setEnvironment(env(90));
+for(let x=12;x<36;x++)e.spawn(x*3+.5,75,{kind:x%2?"snow":"mulch"});
+const borrowed=e.getWorldState();
+const settle=()=>{for(let i=0;i<240&&e.grid.active.size;i++)e.step();assert.equal(e.grid.active.size,0);};
+settle();
+assert([...borrowed.particles.values()].every(p=>p.y===29));
+e.setEnvironment(env(81));settle();
+assert([...borrowed.particles.values()].every(p=>p.y===26));
+e.setEnvironment(env(108));settle();
+assert([...borrowed.particles.values()].every(p=>p.y===35));
+assert.equal(e.getWorldState(),borrowed);
+assert.equal(e.grid.tiles,undefined);
+assert.equal(e.grid.shadeColors,undefined);
+
+const saved=JSON.parse(JSON.stringify(e.saveWorldState()));
+const before=JSON.stringify(e.saveWorldState());
+for(const strategy of ["direct","comparison","journal"]){
+    const renderer=new MaterialRenderer({strategy}), paint=drawing();
+    renderer.draw(paint.ctx,borrowed);
+    assert(paint.stats.fills>0);
+    const first=paint.stats.fills;
+    renderer.draw(paint.ctx,borrowed);
+    if(strategy!=="direct")assert.equal(paint.stats.fills,first);
+    assert.equal(JSON.stringify(e.saveWorldState()),before,"drawing never writes particles");
+    renderer.draw(paint.ctx,saved);
+}
+e.setEnvironment({width:150,height:210});
+e.step();
+assert.deepEqual(saved.particles.map(p=>p.y),Array(24).fill(35),"saved snapshot owns its positions");
+const two=[...e.grid.particles.keys()];
+const budget={remaining:1,bodies:0,deadline:Infinity,bodyDeadline:Infinity};
+const limited=e.step(1/60,budget);
+assert.equal(limited.processed,1);
+assert(limited.eligibleRemaining>0);
+const start=e.grid.active.size;
+assert.equal(e.step().processed,start,"uncapped tick consumes the complete current population");
+assert.deepEqual([...e.grid.particles.keys()],two);
+assert.equal(e.advance(100),8);
+e.reset();assert.equal(e.getWorldState().particles.size,0);
+e.dispose();assert.throws(()=>e.step(),/disposed/);
+
+console.log("Standalone simulation, cohort fairness, moving ledges, saved-state rendering, and bounded fixed steps passed");
+
+const flight=new MaterialSimulation({random:()=>.5});
+flight.setEnvironment(env(90));
+const snow=createWeatherParticle("snow",{seconds:[1,1],size:[4,4]},0,()=>.5);
+snow.airX=60;snow.airY=70;
+let landed=false;
+for(let i=0;i<12&&!landed;i++)landed=flight.advanceAirborne(snow,1/60);
+assert(landed,"standalone flight hits a numerical ledge");
+assert.equal(flight.getWorldState().particles.size,1);
+assert.equal([...flight.getWorldState().particles.values()][0].anchor,2);
+const rain=createWeatherParticle("rain",{seconds:[1,1],size:[4,4]},0,()=>.5);
+advanceRainFlight(rain,1/60,150,210,{x:0,y:0},{x:0,y:1},()=>.5);
+assert(rain.rainY>0&&rain.vy>0);
+const {PollenAir,advancePollenDust}=require("../engine/ambient.cjs");
+const air=new PollenAir();air.push(150,0);
+air.step(.1,110);assert.equal(air.offset,0);
+air.step(.1,130);assert(air.offset<0);
+const dust={x:0,y:0,vx:0,vy:0,response:1,cross:0};
+const drift=advancePollenDust(dust,.1,{motion:1},{x:0,y:0},0,air.offset,{x:20,y:20,width:240,height:240},()=>.5);
+assert(drift.y<0);
+console.log("Headless snowfall, rain flight, and delayed pollen air motion passed");

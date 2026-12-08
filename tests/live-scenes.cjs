@@ -69,7 +69,7 @@ assert.equal(snow.sceneCamera.scrollInfluence, false);
 setMode("leaves");
 const autumn = plugin.weather;
 assert.equal(autumn.floor,snow.floor,"winter and autumn use the same world");
-assert.equal(autumn.floor.driver,autumn,"the incoming solid scene drives the shared grid");
+assert.equal(autumn.materialBinding.driver,autumn,"the incoming solid scene drives the shared grid");
 assert.equal(snow.frame,undefined,"the outgoing emitter has no second simulation clock");
 autumn.render(0);
 const leaf = { size:16, color:"#ce702e" };
@@ -112,7 +112,7 @@ autumnGeometry.revision++;
 autumn.floor.updateSurfaces(autumnGeometry,null);
 const oldMulch=autumn.floor.grid.add(61.5,118.5,{color:"#ce702e"});
 autumn.floor.platforms.catchOnDivider(oldMulch,autumn.floor.idFor(retiringDivider,0));
-assert(oldMulch.deposit);
+assert.equal(autumn.floor.grid.localGrain(oldMulch.x,oldMulch.y),oldMulch);
 autumn.particles=[];
 snow.particles=[];
 autumn.floor.grid.active.clear();
@@ -132,13 +132,13 @@ const queuedFrame=autumn.frame;
 frames.delete(queuedFrame);
 autumnGeometry.invalidate();
 autumn.tick(now+100);
-assert(!oldMulch.deposit&&autumn.floor.grid.active.has(oldMulch.id),
+assert(autumn.floor.grid.active.has(oldMulch.id),
     "scrolling wakes a retiring pile before its idle decay tick");
 assert.equal(oldMulch.y,39,"a newly released grain starts falling from its previous row");
 autumnGeometry.refresh=oldRefresh;
 autumn.floor.decay=oldDecay;
 snow.particles.length = 0;
-for (let i = 0; i < 300 && !snowOverlay.removed; i++) { now += 1000; autumn.floor.driver.render(0, 1); }
+for (let i = 0; i < 300 && !snowOverlay.removed; i++) { now += 1000; autumn.materialBinding.driver.render(0, 1); }
 assert.equal(snowOverlay.removed, true, "an expired scene stops and drops its overlay");
 
 const rain = plugin.weather;

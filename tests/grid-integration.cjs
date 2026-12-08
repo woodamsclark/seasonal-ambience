@@ -155,7 +155,11 @@ for(const mode of ['rain','snow','leaves']){
  assert(native.particles.every(p=>p.progress===0&&p.airX===undefined&&p.rainX===undefined&&p.startDelay>0));
  native.particles[0].startDelay=0;native.render(.01);const initialY=mode==='rain'?native.particles[0].rainY:native.particles[0].airY;assert(initialY>=0&&initialY<5,'fresh weather enters at the top');
  windowEvents.get('devicemotion')({accelerationIncludingGravity:{x:-9.81,y:0}});
- for(let i=0;i<100;i++){now+=32;native.render(.032);assert(native.bankBudget.remaining>=0);}
+ for(let i=0;i<100;i++){
+  now+=32;native.render(.032);
+  if(mode==='rain')assert(native.bankBudget.remaining>=0);
+  else assert(native.floor.lastStep.tick>0&&native.floor.lastStep.eligibleRemaining>=0);
+ }
  assert(native.gravity.x<-.99);
  angle=90;width=240;height=300;
  for(let i=0;i<70;i++){now+=32;native.render(.032);}

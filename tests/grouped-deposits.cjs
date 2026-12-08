@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { load, drawing, settle, mass } = require('./grid-helpers.cjs');
 const { ClickableSurfaces, MaterialWorld, WaterPool } = load();
 
-const world = new MaterialWorld('snow', 5000);
+const world = new MaterialWorld('snow', 5000, false);
 world.resize(300, 360);
 const shelf = {};
 let revision = 0;
@@ -41,7 +41,7 @@ settle(world.grid);
 assert.equal(mass(world.grid), grains.length - 1);
 assert(grains.filter(p => p !== removed).every(p => p.deposit === deposit), 'grains can rejoin the group');
 
-const swept = new MaterialWorld('snow');
+const swept = new MaterialWorld('snow', undefined, false);
 swept.resize(180, 300);
 let top;
 const rect = () => ({ left:30, right:150, width:120, top, bottom:top+12, height:12 });
@@ -103,7 +103,7 @@ water.flow(0);
 assert.equal(water.polygons.filter((polygon, i) => polygon !== polygons[i]).length, 1);
 console.log('Cached upward lifts, local breakup, reattachment, fast one-way sweeps and local water redistribution passed');
 
-const freshCatch = new MaterialWorld('snow');
+const freshCatch = new MaterialWorld('snow', undefined, false);
 freshCatch.resize(180,240);
 const divider = {};
 function moveDivider(base,revision) {
@@ -130,7 +130,7 @@ assert(!edge.deposit,'a grain at an open end can still spill');
 
 // A visible divider can already be inside the floor row when it starts
 // moving up. It should lift that row along with the rest of the bank.
-const floorSweep = new MaterialWorld('snow');
+const floorSweep = new MaterialWorld('snow', undefined, false);
 floorSweep.resize(180,240);
 const floorDivider = {};
 function moveFloorDivider(base,revision) {
@@ -168,7 +168,7 @@ assert.equal(caught.y,49,'released grain starts falling from its last attached p
 
 // Static floor landings should enter the touching cell, even if the
 // physics budget is already spent when the frame is painted.
-const staticBank = new MaterialWorld('snow');
+const staticBank = new MaterialWorld('snow', undefined, false);
 staticBank.resize(120,120);
 const floorHit = staticBank.contact(61.5,100,61.5,120,3,true);
 assert(floorHit.boundary);
@@ -187,7 +187,7 @@ assert.equal(topGrain.y,39,'a support removed by decay can settle in the same fr
 
 // A snowflake lands on a bank that is already attached to a divider.
 // No scroll, decay, or physics tick happens before the first paint.
-const attachedBank = new MaterialWorld('snow');
+const attachedBank = new MaterialWorld('snow', undefined, false);
 attachedBank.resize(120,180);
 attachedBank.updateSurfaces({revision:1,records:new Map([[{},[
     {left:9,width:102,base:120,height:1,ledgeOnly:true}

@@ -16,4 +16,4 @@ Fond of a particular season? Keep it year-round under **Settings → seasonal am
 
 For a manual install, unzip the release into your vault’s `.obsidian/plugins/` folder. Reload Obsidian, then enable **seasonal ambience** under **Community plugins**.
 
-For developers, run the tests with `node tests/run.cjs`.
+For developers, build the plugin with `node scripts/build.cjs` and run the tests with `node tests/run.cjs`. See the [standalone engine guide](engine/README.md) for the simulation and renderer entry points.

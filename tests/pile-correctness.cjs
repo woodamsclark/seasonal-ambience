@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const { load, drawing, mass } = require("./grid-helpers.cjs");
 const { MaterialGrid, MaterialWorld } = load();
 
-function makeWorld(width = 180, height = 182) {
-    const world = new MaterialWorld("snow");
+function makeWorld(width = 180, height = 182, flat = true) {
+    const world = new MaterialWorld("snow",undefined,flat);
     world.resize(width, height);
     world.decay = () => {};
     world.grid.clock = () => 0;
@@ -48,7 +48,7 @@ assert.equal(short.particle, corner.id);
 assert(Math.abs(whole.x - short.x) < 1e-9 && Math.abs(whole.y - short.y) < 1e-9,
     "splitting a corner-crossing sweep preserves the first point of impact");
 
-const pile = makeWorld();
+const pile = makeWorld(180,182,false);
 const lower = {}, upper = {};
 setLedges(pile, 1, [[lower,30,120,120], [upper,30,120,96]]);
 for (const x of [60,63,66,69,72,75]) for (let i = 0; i < 5; i++) drop(pile,"snow",x,99,130,3,0);
@@ -96,7 +96,7 @@ assert.equal(snow.deposits.length,0);
 assert.deepEqual([...mulch.deposits],mulchGrains,"retiring snow ages independently of mulch");
 assert(shared.grid.active.size,"losing a snow support wakes neighboring mulch");
 
-const joined = makeWorld(), left = {}, right = {};
+const joined = makeWorld(180,182,false), left = {}, right = {};
 setLedges(joined,1,[[left,27,30,119],[right,57,30,119]]);
 for (let x = 15; x <= 22; x++) {
     joined.grid.add((x+.5)*3,118.5,{kind:x<19?"snow":"mulch",color:"#ce702e"});

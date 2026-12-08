@@ -24,7 +24,7 @@ console.log('Pile edge light, short crevice shadows, moving-caster invalidation 
 // Repainting the world near a supported grain used to copy it into the
 // stationary bitmap. Moving the support could then leave that copy behind.
 const {MaterialWorld}=load();
-const depositWorld=new MaterialWorld('snow');
+const depositWorld=new MaterialWorld('snow', undefined, false);
 depositWorld.resize(210,210);
 const divider={};
 const scrollDivider=(base,revision)=>depositWorld.updateSurfaces({
@@ -78,7 +78,7 @@ depositWorld.grid.place(supportGrain,4,42,0);
 depositWorld.draw(zoomed.ctx);
 assert(cleared>0,'the release redraw cleared the old cells');
 
-const basalSnow=new MaterialWorld('snow');
+const basalSnow=new MaterialWorld('snow', undefined, false);
 basalSnow.resize(180,210);
 const basalDivider={};
 basalSnow.updateSurfaces({revision:1,records:new Map([[basalDivider,[
@@ -93,7 +93,7 @@ basalSnow.grid.drawGrain=(ctx,x,y,left,top,mask)=>{baseShape=mask;};
 basalSnow.draw(paint.ctx);
 assert.equal(baseShape,2,'isolated divider-supported snow draws a flat bottom contact');
 
-const autumnWorld=new MaterialWorld('leaves');
+const autumnWorld=new MaterialWorld('leaves', undefined, false);
 autumnWorld.resize(180,210);
 autumnWorld.updateSurfaces({revision:1,records:new Map([[basalDivider,[
  {left:12,width:150,base:120,height:1,ledgeOnly:true}

@@ -1,7 +1,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 function load(){
  const platform={isIosApp:true};const env={performance:require('node:perf_hooks').performance,require:()=>({Plugin:class{},PluginSettingTab:class{},Platform:platform}),module:{}};vm.createContext(env);
- vm.runInContext(fs.readFileSync('main.js','utf8')+';this.api={MaterialGrid,LeafBodies,MaterialWorld,WaterPool,GravityGate,ClickableSurfaces,SettlingWeather,DriftingField,PollenAir,PollenFilm,effects,pollenEffect,screenGravity,screenFrameRotation,curvedTop,curvedBottom,roundedShape};',env);
+ vm.runInContext(fs.readFileSync('main.js','utf8')+';this.api={MaterialGrid,LeafBodies,MaterialWorld,MaterialSimulation,WaterPool,GravityGate,ClickableSurfaces,SettlingWeather,DriftingField,PollenAir,PollenFilm,effects,pollenEffect,screenGravity,screenFrameRotation,curvedTop,curvedBottom,roundedShape};',env);
  return {...env.api,platform};
 }
 function context(canvas={height:600,ownerDocument:null},stats={fills:0,blits:0}){
