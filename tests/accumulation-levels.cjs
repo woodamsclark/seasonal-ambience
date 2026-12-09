@@ -50,6 +50,8 @@ const filmValues=[];for(const scale of [.5,1,5]){const film=Object.assign(Object
  assert.equal(controls.season.parent,global);
  assert.equal(controls["frame rate"].parent,global);
  assert.equal(controls.sunshine.parent,profile);
+ assert.equal(controls["greenery ground cover"].parent,profile);
+ assert.equal(controls["greenery ground cover"].toggle.value,true);
  assert.equal(controls["pollen accumulation"].parent,profile);
  assert.deepEqual(controls["ground cover accumulation"].dropdown.options,{
   none:"none",little:"a little",some:"some",lot:"a lot"
@@ -64,6 +66,10 @@ const filmValues=[];for(const scale of [.5,1,5]){const film=Object.assign(Object
  await controls["ground cover accumulation"].dropdown.handler("lot");
  assert.equal(saved.accumulation.summer, "lot");
  assert.equal(saved.accumulation.pollen, "little");
+ await controls["greenery ground cover"].toggle.handler(false);
+ controls = display();
+ assert.equal(saved.summerGroundCover, false);
+ assert.equal(controls["ground cover accumulation"], undefined);
  await Promise.all([controls.sunshine.toggle.handler(false), controls.pollen.toggle.handler(false)]);
  controls = display();
  assert.equal(controls["pollen accumulation"], undefined);
@@ -100,6 +106,11 @@ const filmValues=[];for(const scale of [.5,1,5]){const film=Object.assign(Object
  assert.equal(controls.sunshine.toggle.value, false);
  assert.equal(controls.pollen.toggle.value, true);
  assert.equal(controls["frame rate"].dropdown.value, "30");
+ assert.equal(controls["greenery ground cover"].toggle.value, false);
+ assert.equal(controls["ground cover accumulation"], undefined);
+ await controls["greenery ground cover"].toggle.handler(true);
+ controls = display();
+ assert.equal(saved.summerGroundCover, true);
  assert.equal(controls["ground cover accumulation"].dropdown.value, "lot");
  plugin.loadData = async () => ({ ...saved, frameRate: 10 });
  await plugin.onload();

@@ -404,6 +404,26 @@ for (const grass of groundOnly.grassTiles) grass.age = grass.growTime + grass.ho
 for (const sprig of groundOnly.sprigs) sprig.age = sprig.growTime + sprig.holdTime + sprig.fadeTime - 0.25;
 advanceGroundOnly(1);
 assert.equal(groundOnlyScene.overlay.removed, true);
+
+plugin.summerPollen = true;
+plugin.summerGroundCover = false;
+setMode("summer");
+const toggledScene = plugin.activeScene;
+const toggledPollen = toggledScene.weather;
+assert.equal(toggledScene.groundCover, undefined);
+plugin.summerGroundCover = true;
+plugin.renderEffect();
+const toggledCover = toggledScene.groundCover;
+assert.equal(toggledCover.capacity, 500);
+const groundFrame = toggledCover.frame;
+assert(frames.has(groundFrame));
+plugin.summerGroundCover = false;
+plugin.renderEffect();
+assert.equal(toggledScene.groundCover, undefined);
+assert.equal(toggledCover.canvas.removed, true);
+assert.equal(frames.has(groundFrame), false);
+assert.equal(toggledScene.weather, toggledPollen);
+assert.equal(toggledScene.rays.hidden, false);
 plugin.onunload();
 assert.equal(frames.size, 0);
 assert.equal(intervals.size, 0);

@@ -5436,7 +5436,10 @@ class AmbienceSettings extends PluginSettingTab {
             this.addWeatherToggle(profile, mode, "scrollInfluence", "scroll-influenced weather", "let scrolling affect weather effects.");
         }
         if (mode === "summer") {
-            this.addAccumulation(profile, "summer", "ground cover accumulation", "choose how much grass, micro clover, and dandelions grow along the bottom.");
+            this.addSummerToggle(profile, "summerGroundCover", "greenery ground cover");
+            if (this.plugin.summerGroundCover) {
+                this.addAccumulation(profile, "summer", "ground cover accumulation", "choose how much grass, micro clover, and dandelions grow along the bottom.");
+            }
             if (this.plugin.summerPollen) {
                 this.addAccumulation(profile, "pollen", "pollen accumulation", "choose how much pollen film can build up.");
                 this.addWeatherToggle(profile, "pollen", "scrollInfluence", "scroll-influenced weather", "let scrolling a note move the pollen.");
@@ -5485,7 +5488,7 @@ class AmbienceSettings extends PluginSettingTab {
                     await this.plugin.savePreferences({ [key]: enabled });
                     if (this.plugin.mode === "summer") {
                         this.plugin.renderEffect();
-                        if (key === "summerPollen") this.display();
+                        if (key === "summerPollen" || key === "summerGroundCover") this.display();
                     }
                 } catch {
                     toggle.setValue(this.plugin[key]);
@@ -5534,6 +5537,7 @@ module.exports = class SeasonalAmbience extends Plugin {
         const savedMode = ["clouds", "pollen"].includes(saved?.mode) ? "summer" : saved?.mode;
         this.summerSunshine = saved?.summerSunshine !== false;
         this.summerPollen = saved?.summerPollen !== false;
+        this.summerGroundCover = saved?.summerGroundCover !== false;
         const savedFrameRate = saved?.frameRate;
         this.frameRate = legacyFrameRates.includes(savedFrameRate) ? 15 : defaultFrameRate;
         if (frameRatePresets.has(savedFrameRate)) this.frameRate = savedFrameRate;
@@ -5597,6 +5601,7 @@ module.exports = class SeasonalAmbience extends Plugin {
                 mode: this.seasonPreference ?? this.mode,
                 summerSunshine: this.summerSunshine,
                 summerPollen: this.summerPollen,
+                summerGroundCover: this.summerGroundCover,
                 frameRate: this.frameRate,
                 accumulation: this.accumulation,
                 weatherProfiles: this.weatherProfiles
@@ -5608,6 +5613,7 @@ module.exports = class SeasonalAmbience extends Plugin {
             this.accumulation = preferences.accumulation;
             this.summerSunshine = preferences.summerSunshine;
             this.summerPollen = preferences.summerPollen;
+            this.summerGroundCover = preferences.summerGroundCover;
             this.frameRate = preferences.frameRate;
             for (const scene of this.scenes?.values() ?? []) this.applyFrameRate(scene);
         });
@@ -5757,9 +5763,14 @@ module.exports = class SeasonalAmbience extends Plugin {
         scene.rays ??= this.createSummerRays(overlay);
         scene.rays.hidden = this.summerSunshine === false;
 
-        const groundCoverLimit = accumulationLimit(this.accumulation?.summer);
-        if (groundCoverLimit && !scene.groundCover) scene.groundCover = new SummerGroundCover(overlay);
-        scene.groundCover?.configure(groundCoverLimit);
+        if (this.summerGroundCover !== false) {
+            const groundCoverLimit = accumulationLimit(this.accumulation?.summer);
+            if (groundCoverLimit && !scene.groundCover) scene.groundCover = new SummerGroundCover(overlay);
+            scene.groundCover?.configure(groundCoverLimit);
+        } else if (scene.groundCover) {
+            scene.groundCover.stop();
+            scene.groundCover = undefined;
+        }
 
         const pollenEnabled = this.summerPollen !== false;
         overlay.classList.toggle("seasonal-ambience--pollen", pollenEnabled);
