@@ -1,4 +1,4 @@
-const assert=require('node:assert/strict');const {load,drawing,worldMass}=require('./grid-helpers.cjs');const {MaterialWorld}=load();
+const assert=require('node:assert/strict');const {load,drawing,worldMass}=require('./grid-helpers.cjs');const {MaterialWorld,screenGravity}=load();
 const make=()=>({size:10,progress:0,angle:0,turn:1,opacity:0.65,color:'#ce702e',vx:0,vy:0});
 const step=(w,n)=>{for(let i=0;i<n;i++)w.step(1/60,{remaining:1600,bodies:48});};
 const ledge=(w,left,width,base)=>w.updateSurfaces({revision:1,records:new Map([[{},[{left,width,base,height:1,ledgeOnly:true}]]])},null);
@@ -39,6 +39,13 @@ assert.equal(stepped.leaves.active.size,0);
 const single=new MaterialWorld('leaves');single.resize(120,90);single.setGravity({x:0,y:1});ledge(single,40,40,72);const exposed=make();single.leaves.add(exposed,60,20);
 step(single,300);assert(single.leaves.items.has(exposed));assert.equal(exposed.flatten,1);assert.equal(single.grid.particles.size,0);assert.equal(single.leaves.active.size,0,'resting leaf sleeps');
 const draw=drawing();single.draw(draw.ctx);const fills=draw.stats.fills;single.draw(draw.ctx);assert.equal(draw.stats.fills,fills,'sleeping leaf image cached');
+const slightTilt=new MaterialWorld('leaves');slightTilt.resize(120,90);
+slightTilt.setGravity(screenGravity({beta:0,gamma:5}));
+ledge(slightTilt,30,80,72);
+const tiltedLeaf=slightTilt.leaves.add(make(),60,20);
+step(slightTilt,300);
+assert(tiltedLeaf.anchor,'leaves still settle onto a ledge at a slight tilt');
+assert.equal(slightTilt.leaves.active.size,0);
 // A narrow stack makes burial/load behavior deterministic and inspectable.
 const pile=new MaterialWorld('leaves');pile.decay=()=>{};pile.resize(12,240);pile.setGravity({x:0,y:1});ledge(pile,0,12,228);const leaves=[];
 for(let i=0;i<8;i++){const p=make();pile.leaves.add(p,6,225.4-i*6.4);leaves.push(p);}

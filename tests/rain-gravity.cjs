@@ -10,6 +10,14 @@ g=screenGravity({beta:90,gamma:0},90);near(g.x,1);near(g.y,0);
 g=screenGravity({beta:90,gamma:0},180);near(g.x,0);near(g.y,-1);
 g=screenGravity({beta:90,gamma:0},270);near(g.x,-1);near(g.y,0);
 near(screenGravity(null).y,1);near(screenGravity({beta:0,gamma:0}).y,1);
+for (const degrees of [3, 30, 90]) {
+ const angle=degrees*Math.PI/180;
+ const tilt=screenGravity({beta:0,gamma:-degrees});
+ near(tilt.x,-Math.sin(angle));near(tilt.y,Math.cos(angle));
+ const motion=screenGravity({x:-Math.sin(angle),y:0});
+ near(motion.x,tilt.x);near(motion.y,tilt.y);
+}
+near(screenGravity({beta:0,gamma:1}).x,0);
 const areaOf=pool=>pool.polygons.reduce((sum,polygon)=>sum+polygonArea(polygon),0);
 for(const gravity of [{x:0,y:1},{x:1,y:0},{x:0,y:-1},{x:-1,y:0},{x:0.6,y:0.8}]){
  const pool=new WaterPool();pool.resize(200,300);pool.volume=2000;pool.flow(0,gravity);

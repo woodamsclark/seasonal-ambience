@@ -66,7 +66,19 @@ const filmValues=[];for(const scale of [.5,1,5]){const film=Object.assign(Object
  await controls["ground cover accumulation"].dropdown.handler("lot");
  assert.equal(saved.accumulation.summer, "lot");
  assert.equal(saved.accumulation.pollen, "little");
+ const settingsPane = { scrollTop: 180 };
+ const settingsContainer = tab.containerEl;
+ settingsContainer.parentElement = settingsPane;
+ settingsContainer.scrollTop = 90;
+ const replaceChildren = settingsContainer.replaceChildren.bind(settingsContainer);
+ settingsContainer.replaceChildren = () => {
+  replaceChildren();
+  settingsContainer.scrollTop = 0;
+  settingsPane.scrollTop = 0;
+ };
  await controls["greenery ground cover"].toggle.handler(false);
+ assert.equal(settingsContainer.scrollTop, 90);
+ assert.equal(settingsPane.scrollTop, 180);
  controls = display();
  assert.equal(saved.summerGroundCover, false);
  assert.equal(controls["ground cover accumulation"], undefined);
@@ -81,6 +93,7 @@ const filmValues=[];for(const scale of [.5,1,5]){const film=Object.assign(Object
  assert.equal(controls["scroll-influenced weather"].toggle.value, true);
  await controls["scroll-influenced weather"].toggle.handler(false);
  await controls.season.dropdown.handler("snow");
+ assert.equal(settingsPane.scrollTop, 180);
  controls = display();
  assert.equal(controls["motion status"], undefined);
  assert.equal(controls.gravity.toggle.value, true);

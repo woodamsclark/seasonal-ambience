@@ -13,10 +13,11 @@ const env = {
 vm.createContext(env);
 vm.runInContext(fs.readFileSync("main.js","utf8") + "\nthis.localSeason=localSeason;",env);
 
-async function start(saved) {
+async function start(saved, motionApi) {
     let ready, preferences;
     const timers = new Map(), listeners = new Map(), rendered = [];
     const win = {
+        DeviceMotionEvent: motionApi,
         setTimeout(fn,delay) {
             const id = Symbol();
             timers.set(id,{fn,delay});
@@ -80,5 +81,24 @@ async function start(saved) {
     manual.ready();
     assert.deepEqual(manual.rendered,["leaves"]);
     assert.equal(manual.timers.size,0,"existing manual selections stay manual");
-    console.log("Automatic first run, local midnight transitions, leap day, wake, manual override and cleanup passed");
+    let motionRequests = 0;
+    const motionApi = { requestPermission() {
+        motionRequests++;
+        return Promise.resolve("granted");
+    } };
+    const defaultGravity = await start({mode:"snow"}, motionApi);
+    defaultGravity.ready();
+    const tap = defaultGravity.listeners.get("click");
+    tap({isTrusted:false});
+    assert.equal(motionRequests,0);
+    const access = tap({isTrusted:true});
+    assert.equal(motionRequests,1,"default gravity requests access during the tap");
+    assert.equal(await access,true);
+    tap({isTrusted:true});
+    assert.equal(motionRequests,1,"later taps keep the granted access");
+    const disabledGravity = await start({mode:"snow",weatherProfiles:{snow:{gravity:false}}}, motionApi);
+    disabledGravity.ready();
+    disabledGravity.listeners.get("click")({isTrusted:true});
+    assert.equal(motionRequests,1,"disabled gravity does not request access");
+    console.log("Automatic seasons, wake, cleanup, and default gravity permission passed");
 })().catch(error=>{console.error(error);process.exitCode=1;});

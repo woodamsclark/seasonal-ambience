@@ -91,7 +91,12 @@ function screenGravity(sample, screenAngle = 0) {
     const gx = x * Math.cos(angle) + y * Math.sin(angle);
     const gy = -x * Math.sin(angle) + y * Math.cos(angle);
     const length = Math.hypot(gx, gy);
-    return length < 0.04 ? { x: 0, y: 1 } : { x: gx / length, y: gy / length };
+    if (length < 0.04) return { x: 0, y: 1 };
+    // The in-plane component is sin(tilt). Turn from screen-down toward
+    // the measured heading as the phone moves from flat to vertical.
+    const tilt = Math.asin(Math.min(1, length));
+    const heading = Math.atan2(gx, gy) * tilt / (Math.PI / 2);
+    return { x: Math.sin(heading), y: Math.cos(heading) };
 }
 
 function currentScreenAngle(win) {
@@ -108,6 +113,11 @@ function screenFrameRotation(previous, next) {
         return { x: moved.x + next.width / 2, y: moved.y + next.height / 2 };
     };
     return { point, vector, radians };
+}
+
+function needsMotionPermission(win) {
+    return [win?.DeviceOrientationEvent, win?.DeviceMotionEvent]
+        .some(api => typeof api?.requestPermission === "function");
 }
 
 async function requestRainMotion(win) {
@@ -2154,6 +2164,18 @@ class AmbienceSettings extends PluginSettingTab {
     }
 
     display() {
+        const scrollPositions = new Map();
+        // Obsidian can place the settings scrollbar on a parent of the tab.
+        for (let element = this.containerEl; element; element = element.parentElement) {
+            if (element.scrollTop) scrollPositions.set(element, element.scrollTop);
+        }
+        this.renderSettings();
+        for (const [element, scrollTop] of scrollPositions) {
+            element.scrollTop = scrollTop;
+        }
+    }
+
+    renderSettings() {
         this.containerEl.replaceChildren();
         const doc = this.containerEl.ownerDocument;
         const header = doc.createElement("header");
@@ -2299,9 +2321,7 @@ class AmbienceSettings extends PluginSettingTab {
                 try {
                     if (key === "gravity" && enabled) {
                         const win = this.containerEl.ownerDocument.defaultView;
-                        const needsPermission = [win.DeviceOrientationEvent, win.DeviceMotionEvent]
-                            .some(api => typeof api?.requestPermission === "function");
-                        if (needsPermission && !await requestRainMotion(win)) {
+                        if (needsMotionPermission(win) && !await this.plugin.enableMotionAccess(win)) {
                             new Notice("motion access was denied or unavailable.");
                         }
                     }
@@ -2363,11 +2383,30 @@ module.exports = class SeasonalAmbience extends Plugin {
             capture: true,
             passive: true
         });
+        const win = doc.defaultView;
+        if (needsMotionPermission(win)) {
+            this.registerDomEvent(doc, "click", event => {
+                if (event.isTrusted && win.navigator?.userActivation?.isActive !== false &&
+                    !this.unloaded && !this.motionAccessAttempted &&
+                    effects[this.mode]?.settles && this.weatherProfiles[this.mode].gravity) {
+                    return this.enableMotionAccess(win);
+                }
+            }, { capture: true });
+        }
         this.app.workspace.onLayoutReady(() => {
             if (this.unloaded) return;
             this.ready = true;
             if (!this.updateSeason()) this.renderEffect();
         });
+    }
+
+    enableMotionAccess(win) {
+        this.motionAccessAttempted = true;
+        this.motionAccess ??= requestRainMotion(win).then(granted => {
+            if (!granted) this.motionAccess = undefined;
+            return granted;
+        });
+        return this.motionAccess;
     }
 
     updateSeason(now = new Date()) {
